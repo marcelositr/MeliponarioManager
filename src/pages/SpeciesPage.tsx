@@ -7,7 +7,7 @@ import { SpeciesImportControl } from "../components/SpeciesImportControl";
 import type { SpeciesImportResult } from "../lib/species-import";
 import type { CreateSpeciesInput, EditSpeciesInput, EntityActionInput, Species } from "../types";
 
-type Props = { items: Species[]; busy: boolean; onCreate: (input: CreateSpeciesInput) => Promise<boolean>; onImport: (sourcePath: string) => Promise<SpeciesImportResult | null>; onEdit: (input: EditSpeciesInput) => Promise<boolean>; onArchive: (input: EntityActionInput) => Promise<boolean>; onReactivate: (input: EntityActionInput) => Promise<boolean>; onDelete: (input: EntityActionInput) => Promise<boolean> };
+type Props = { items: Species[]; busy: boolean; onCreate: (input: CreateSpeciesInput) => Promise<boolean>; onImport: (sourcePath: string) => Promise<SpeciesImportResult | null>; onEdit: (input: EditSpeciesInput) => Promise<boolean>; onArchive: (input: EntityActionInput) => Promise<boolean>; onReactivate: (input: EntityActionInput) => Promise<boolean>; onDelete: (input: EntityActionInput, confirm: boolean) => Promise<boolean> };
 const initialForm: CreateSpeciesInput = { commonName: "", scientificName: "", genus: "", notes: "" };
 type ReasonAction = { kind: "archive" | "reactivate" | "delete"; item: Species } | null;
 
@@ -23,7 +23,7 @@ export function SpeciesPage({ items, busy, onCreate, onImport, onEdit, onArchive
   async function submitCreate(event: FormEvent) { event.preventDefault(); if (await onCreate(form)) { setForm(initialForm); setCreateOpen(false); } }
   function beginEdit(item: Species) { setEditForm({ id: item.id, commonName: item.commonName, scientificName: item.scientificName || "", genus: item.genus || "", notes: item.notes || "", reason: "" }); }
   async function submitEdit(event: FormEvent) { event.preventDefault(); if (editForm && await onEdit(editForm)) setEditForm(null); }
-  async function confirmReason(reason: string) { if (!reasonAction) return false; const input = { id: reasonAction.item.id, reason }; return reasonAction.kind === "archive" ? onArchive(input) : reasonAction.kind === "reactivate" ? onReactivate(input) : onDelete(input); }
+  async function confirmReason(reason: string) { if (!reasonAction) return false; const input = { id: reasonAction.item.id, reason }; return reasonAction.kind === "archive" ? onArchive(input) : reasonAction.kind === "reactivate" ? onReactivate(input) : onDelete(input, true); }
 
   return <div className="page-stack">
     <PageToolbar title="Espécies" description="Catálogo técnico compartilhado por todo o plantel." count={`${items.length} cadastradas`} search={{ value: search, onChange: setSearch, placeholder: "Buscar espécie..." }} primaryAction={{ label: "Nova espécie", onClick: () => setCreateOpen(true), disabled: busy }}><SpeciesImportControl busy={busy} onImport={onImport} /></PageToolbar>

@@ -46,6 +46,18 @@ mod transport;
 use sqlx::SqlitePool;
 use tauri::Manager;
 
+/// Finding 9: destructive IPC commands (restore staging and hard deletes)
+/// require explicit user confirmation validated in the backend. The
+/// frontend only sends `confirm: true` after its existing confirmation
+/// dialog; a missing or false value is refused before any side effect.
+pub(crate) fn require_confirmation(confirm: Option<bool>, message: &str) -> Result<(), String> {
+    if confirm == Some(true) {
+        Ok(())
+    } else {
+        Err(message.to_owned())
+    }
+}
+
 pub fn run() {
     tauri::Builder::default()
         // Single-instance antes de qualquer restore/migration: uma segunda
@@ -100,6 +112,26 @@ pub fn run() {
             };
             tauri::async_runtime::block_on(agenda::reconcile_all(&pool))
                 .map_err(std::io::Error::other)?;
+            // Finding 10: remove crash leftovers (.deleting-* tombstones and
+            // managed files with no database row) once at startup, before
+            // serving commands. Best effort: a sweep failure must not keep
+            // the app from opening.
+            match tauri::async_runtime::block_on(managed_files::sweep_managed_files(
+                &pool, &data_dir,
+            )) {
+                Ok(report)
+                    if report.removed_tombstones > 0 || report.removed_orphans > 0 =>
+                {
+                    eprintln!(
+                        "Limpeza de arquivos gerenciados: {} tombstone(s) e {} órfão(s) removidos.",
+                        report.removed_tombstones, report.removed_orphans
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("Limpeza de arquivos gerenciados falhou: {error}");
+                }
+            }
             app.manage(pool);
 
             Ok(())
@@ -235,4 +267,24 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running MeliponarioManager");
+}
+
+#[cfg(test)]
+mod confirmation_tests {
+    use super::require_confirmation;
+
+    #[test]
+    fn missing_or_false_confirmation_is_refused() {
+        assert!(require_confirmation(None, "Confirmação necessária.").is_err());
+        assert!(require_confirmation(Some(false), "Confirmação necessária.").is_err());
+        assert_eq!(
+            require_confirmation(None, "Confirmação necessária.").unwrap_err(),
+            "Confirmação necessária."
+        );
+    }
+
+    #[test]
+    fn explicit_confirmation_is_accepted() {
+        assert!(require_confirmation(Some(true), "Confirmação necessária.").is_ok());
+    }
 }

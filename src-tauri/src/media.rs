@@ -1,9 +1,12 @@
-use crate::repository::AppError;
+use crate::{managed_files, repository::AppError};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
-use std::path::{Component, Path, PathBuf};
-use tokio::fs;
+use std::path::{Path, PathBuf};
+use tokio::{fs, io::AsyncReadExt};
 use uuid::Uuid;
+
+/// Approved ceiling for an inspection photo import (25 MiB).
+const MAX_PHOTO_BYTES: u64 = 25 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, FromRow)]
 #[serde(rename_all = "camelCase")]
@@ -75,35 +78,53 @@ fn image_format(path: &Path) -> Result<(&'static str, &'static str), AppError> {
     }
 }
 
-fn absolute_media_path(data_dir: &Path, relative_path: &str) -> Result<PathBuf, AppError> {
-    let path = Path::new(relative_path);
-    if path.is_absolute()
-        || path
-            .components()
-            .any(|component| !matches!(component, Component::Normal(_)))
-    {
-        return Err(AppError::Validation(
-            "Caminho de mídia armazenado é inválido.".to_owned(),
-        ));
+fn ensure_photo_size(byte_size: u64) -> Result<(), AppError> {
+    if byte_size > MAX_PHOTO_BYTES {
+        return Err(AppError::Validation(format!(
+            "A foto tem {:.1} MiB e o limite é 25 MiB. Reduza a imagem e tente novamente.",
+            byte_size as f64 / (1024.0 * 1024.0)
+        )));
     }
+    Ok(())
+}
 
-    let mut components = path.components();
-    let first = components.next().and_then(|component| match component {
-        Component::Normal(value) => value.to_str(),
-        _ => None,
-    });
-    let second = components.next().and_then(|component| match component {
-        Component::Normal(value) => value.to_str(),
-        _ => None,
-    });
-
-    if first != Some("media") || second != Some("inspections") {
-        return Err(AppError::Validation(
-            "Caminho de mídia fora do diretório permitido.".to_owned(),
-        ));
+/// Magic bytes per accepted format, so a renamed file (an executable or a
+/// PNG called `.jpg`) is refused instead of stored under a false type.
+fn matches_image_magic(extension: &str, header: &[u8]) -> bool {
+    match extension {
+        "jpg" => header.starts_with(&[0xff, 0xd8, 0xff]),
+        "png" => header.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]),
+        "webp" => header.len() >= 12 && &header[0..4] == b"RIFF" && &header[8..12] == b"WEBP",
+        _ => false,
     }
+}
 
-    Ok(data_dir.join(path))
+async fn ensure_image_content(path: &Path, extension: &str) -> Result<(), AppError> {
+    let mut file = fs::File::open(path)
+        .await
+        .map_err(|error| storage_error("Não foi possível acessar a foto de origem", error))?;
+    let mut header = [0u8; 12];
+    let mut read = 0;
+    while read < header.len() {
+        match file.read(&mut header[read..]).await {
+            Ok(0) => break,
+            Ok(count) => read += count,
+            Err(error) => {
+                return Err(storage_error(
+                    "Não foi possível acessar a foto de origem",
+                    error,
+                ));
+            }
+        }
+    }
+    if matches_image_magic(extension, &header[..read]) {
+        Ok(())
+    } else {
+        Err(AppError::Validation(format!(
+            "O conteúdo do arquivo não corresponde ao formato {} indicado pela extensão. Selecione a foto original, sem renomear outro arquivo.",
+            extension.to_ascii_uppercase()
+        )))
+    }
 }
 
 async fn get(pool: &SqlitePool, id: &str) -> Result<InspectionPhoto, AppError> {
@@ -163,15 +184,14 @@ pub async fn import_photo(
         ));
     }
 
+    ensure_photo_size(metadata.len())?;
     let (extension, mime_type) = image_format(&source_path)?;
+    ensure_image_content(&source_path, extension).await?;
     let original_name = source_path
         .file_name()
         .and_then(|value| value.to_str())
         .ok_or_else(|| AppError::Validation("Nome do arquivo de origem é inválido.".to_owned()))?
         .to_owned();
-    let byte_size = i64::try_from(metadata.len()).map_err(|_| {
-        AppError::Validation("O arquivo é grande demais para ser registrado.".to_owned())
-    })?;
     let captured_at = optional(&input.captured_at)?.unwrap_or(inspected_at);
     let notes = optional(&input.notes)?;
     let id = Uuid::new_v4().to_string();
@@ -188,9 +208,22 @@ pub async fn import_photo(
     let target_path = target_dir.join(&stored_name);
     let relative_path = format!("media/inspections/{inspection_id}/{stored_name}");
 
-    fs::copy(&source_path, &target_path)
+    let copied = fs::copy(&source_path, &target_path)
         .await
         .map_err(|error| storage_error("Não foi possível copiar a foto", error))?;
+    // The stored size comes from the copy itself, checked against the
+    // source: a divergence means a truncated/changed file, never stored.
+    let byte_size = match managed_files::verified_copied_size(
+        copied,
+        metadata.len(),
+        "A cópia da foto ficou incompleta. Tente importar novamente.",
+    ) {
+        Ok(byte_size) => byte_size,
+        Err(error) => {
+            let _ = fs::remove_file(&target_path).await;
+            return Err(error);
+        }
+    };
 
     let insert_result = sqlx::query(
         "INSERT INTO inspection_photos (
@@ -313,7 +346,8 @@ pub async fn delete_photo(
             .await?;
     let relative_path =
         relative_path.ok_or_else(|| AppError::NotFound("Foto não encontrada.".to_owned()))?;
-    let file_path = absolute_media_path(data_dir, &relative_path)?;
+    managed_files::ensure_managed_prefix(&relative_path, &["media", "inspections"])?;
+    let file_path = managed_files::absolute_media_path(data_dir, &relative_path)?;
 
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let tombstone = file_path.with_file_name(format!(".deleting-{}", Uuid::new_v4()));
@@ -464,7 +498,9 @@ mod tests {
         let root = temp_root();
         fs::create_dir_all(&root).await.unwrap();
         let source = root.join("IMG_0001.JPG");
-        fs::write(&source, b"fake-jpeg-content").await.unwrap();
+        fs::write(&source, b"\xff\xd8\xff\xe0jpeg-content")
+            .await
+            .unwrap();
         let data_dir = root.join("data");
 
         let photo = import_photo(
@@ -483,6 +519,7 @@ mod tests {
         assert_eq!(photo.inspection_id, inspection_id);
         assert_eq!(photo.colony_id, colony_id);
         assert_eq!(photo.mime_type, "image/jpeg");
+        assert_eq!(photo.byte_size, 16);
         assert_eq!(photo.captured_at, "2026-04-10 09:30:00");
         assert!(data_dir.join(&photo.relative_path).is_file());
 
@@ -527,7 +564,9 @@ mod tests {
         let root = temp_root();
         fs::create_dir_all(&root).await.unwrap();
         let source = root.join("photo.png");
-        fs::write(&source, b"fake-png-content").await.unwrap();
+        fs::write(&source, b"\x89PNG\r\n\x1a\npng-content")
+            .await
+            .unwrap();
         let data_dir = root.join("data");
 
         let result = import_photo(
@@ -553,7 +592,9 @@ mod tests {
         let root = temp_root();
         fs::create_dir_all(&root).await.unwrap();
         let source = root.join("photo.webp");
-        fs::write(&source, b"fake-webp-content").await.unwrap();
+        fs::write(&source, b"RIFF\x10\x00\x00\x00WEBPwebp-content")
+            .await
+            .unwrap();
         let data_dir = root.join("data");
 
         let photo = import_photo(
@@ -601,6 +642,88 @@ mod tests {
         .await
         .unwrap_err();
         assert!(error.to_string().contains("anulada"), "{error}");
+    }
+
+    #[test]
+    fn image_magic_must_match_the_extension() {
+        assert!(matches_image_magic("jpg", b"\xff\xd8\xff\xe0rest"));
+        assert!(matches_image_magic("png", b"\x89PNG\r\n\x1a\nrest"));
+        assert!(matches_image_magic("webp", b"RIFF\x00\x00\x00\x00WEBP"));
+        // Disguised content: another format, an executable, plain text.
+        assert!(!matches_image_magic("jpg", b"\x89PNG\r\n\x1a\nrest"));
+        assert!(!matches_image_magic("png", b"MZ\x90\x00programa"));
+        assert!(!matches_image_magic("webp", b"RIFF\x00\x00\x00\x00WAVE"));
+        assert!(!matches_image_magic("jpg", b""));
+        assert!(!matches_image_magic("gif", b"GIF89a"));
+    }
+
+    #[tokio::test]
+    async fn disguised_photo_content_is_refused_before_copying() {
+        let pool = test_pool().await;
+        let (_, inspection_id) = seed_inspection(&pool).await;
+        let root = temp_root();
+        fs::create_dir_all(&root).await.unwrap();
+        let source = root.join("foto.jpg");
+        fs::write(&source, b"MZ\x90\x00programa disfarcado")
+            .await
+            .unwrap();
+        let data_dir = root.join("data");
+
+        let error = import_photo(
+            &pool,
+            &data_dir,
+            ImportInspectionPhoto {
+                inspection_id,
+                source_path: source.to_string_lossy().into_owned(),
+                captured_at: None,
+                notes: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("não corresponde"), "{error}");
+        assert_eq!(count(&pool).await.unwrap(), 0);
+        assert!(!data_dir.exists());
+        let _ = fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn photo_over_the_size_ceiling_is_refused_with_guidance() {
+        let pool = test_pool().await;
+        let (_, inspection_id) = seed_inspection(&pool).await;
+        let root = temp_root();
+        fs::create_dir_all(&root).await.unwrap();
+        let source = root.join("grande.jpg");
+        // Sparse file: over the ceiling without writing 25 MiB.
+        let file = fs::File::create(&source).await.unwrap();
+        file.set_len(MAX_PHOTO_BYTES + 1).await.unwrap();
+        drop(file);
+        let data_dir = root.join("data");
+
+        let error = import_photo(
+            &pool,
+            &data_dir,
+            ImportInspectionPhoto {
+                inspection_id,
+                source_path: source.to_string_lossy().into_owned(),
+                captured_at: None,
+                notes: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("limite é 25 MiB"), "{message}");
+        assert_eq!(count(&pool).await.unwrap(), 0);
+        assert!(!data_dir.exists());
+        let _ = fs::remove_dir_all(root).await;
+    }
+
+    #[test]
+    fn photo_size_ceiling_is_25_mib() {
+        assert_eq!(MAX_PHOTO_BYTES, 25 * 1024 * 1024);
+        assert!(ensure_photo_size(MAX_PHOTO_BYTES).is_ok());
+        assert!(ensure_photo_size(MAX_PHOTO_BYTES + 1).is_err());
     }
 
     #[test]

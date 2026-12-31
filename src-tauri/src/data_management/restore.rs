@@ -454,7 +454,14 @@ pub(super) async fn stage_restore_at(
     data_dir: &Path,
     source: &Path,
     allow_legacy: bool,
+    confirm: Option<bool>,
 ) -> Result<RestoreStageResult, String> {
+    // Finding 9: refuse before touching anything when the user has not
+    // explicitly confirmed preparing the restore in the dialog.
+    crate::require_confirmation(
+        confirm,
+        "Confirmação necessária: preparar a restauração exige confirmação explícita do usuário.",
+    )?;
     let validated = validate_restore_source(source).await?;
     if validated.is_legacy() && !allow_legacy {
         return Err(format!(
@@ -829,6 +836,7 @@ pub async fn stage_restore(
     app: AppHandle,
     backup_path: String,
     allow_legacy: bool,
+    confirm: Option<bool>,
 ) -> Result<RestoreStageResult, String> {
     let trimmed = backup_path.trim();
     if trimmed.is_empty() {
@@ -838,5 +846,5 @@ pub async fn stage_restore(
         .path()
         .app_data_dir()
         .map_err(|_| "Não foi possível localizar os dados da aplicação.".to_owned())?;
-    stage_restore_at(&data_dir, Path::new(trimmed), allow_legacy).await
+    stage_restore_at(&data_dir, Path::new(trimmed), allow_legacy, confirm).await
 }

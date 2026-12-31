@@ -123,7 +123,7 @@ async fn backup_manifest_restore_recovers_database_and_assets() {
     let destination = temp_root("backup-destination");
     fs::create_dir_all(&destination).unwrap();
     fs::write(destination.join(DATABASE_FILE), b"previous-state").unwrap();
-    stage_restore_at(&destination, &backup, false)
+    stage_restore_at(&destination, &backup, false, Some(true))
         .await
         .unwrap();
     apply_pending_restore(&destination).await.unwrap();
@@ -204,7 +204,9 @@ async fn restore_rejects_corrupt_incompatible_and_incomplete_backups_without_tou
 
     let corrupt = root.join("corrupt.db");
     fs::write(&corrupt, b"not sqlite").unwrap();
-    assert!(stage_restore_at(&root, &corrupt, true).await.is_err());
+    assert!(stage_restore_at(&root, &corrupt, true, Some(true))
+        .await
+        .is_err());
     assert_eq!(fs::read(&current).unwrap(), b"keep-current");
 
     let source = temp_root("restore-source");
@@ -224,7 +226,9 @@ async fn restore_rejects_corrupt_incompatible_and_incomplete_backups_without_tou
         serde_json::to_vec_pretty(&manifest).unwrap(),
     )
     .unwrap();
-    assert!(stage_restore_at(&root, &backup, false).await.is_err());
+    assert!(stage_restore_at(&root, &backup, false, Some(true))
+        .await
+        .is_err());
     assert_eq!(fs::read(&current).unwrap(), b"keep-current");
 
     fs::write(&manifest_path, &original_manifest).unwrap();
@@ -235,13 +239,17 @@ async fn restore_rejects_corrupt_incompatible_and_incomplete_backups_without_tou
     changed_asset[0] ^= 0xff;
     fs::write(backup.join(changed), &changed_asset).unwrap();
     assert_eq!(changed_asset.len(), original_asset.len());
-    assert!(stage_restore_at(&root, &backup, false).await.is_err());
+    assert!(stage_restore_at(&root, &backup, false, Some(true))
+        .await
+        .is_err());
     assert_eq!(fs::read(&current).unwrap(), b"keep-current");
     fs::write(backup.join(changed), original_asset).unwrap();
 
     let missing = &manifest.assets[0].relative_path;
     fs::remove_file(backup.join(missing)).unwrap();
-    assert!(stage_restore_at(&root, &backup, false).await.is_err());
+    assert!(stage_restore_at(&root, &backup, false, Some(true))
+        .await
+        .is_err());
     assert_eq!(fs::read(&current).unwrap(), b"keep-current");
     assert!(!root.join("restore.pending").exists());
 
@@ -302,7 +310,7 @@ async fn staged_destination(label: &str) -> (PathBuf, PathBuf) {
         .await
         .unwrap();
     old_pool.close().await;
-    stage_restore_at(&destination, &backup, false)
+    stage_restore_at(&destination, &backup, false, Some(true))
         .await
         .unwrap();
     let _ = fs::remove_dir_all(source);
@@ -330,14 +338,16 @@ async fn legacy_backup_requires_explicit_confirmation() {
     fs::create_dir_all(&destination).unwrap();
 
     // Pasta sem manifest = legado/incompleto: sem confirmação, recusa.
-    let error = stage_restore_at(&destination, &source, false)
+    let error = stage_restore_at(&destination, &source, false, Some(true))
         .await
         .unwrap_err();
     assert!(error.contains(LEGACY_CONFIRMATION_REQUIRED), "{error}");
     assert!(!destination.join("restore.journal.json").exists());
 
     // Com confirmação explícita, prepara.
-    stage_restore_at(&destination, &source, true).await.unwrap();
+    stage_restore_at(&destination, &source, true, Some(true))
+        .await
+        .unwrap();
     assert!(destination.join("restore.journal.json").is_file());
     let _ = fs::remove_dir_all(source);
     let _ = fs::remove_dir_all(destination);
@@ -353,7 +363,7 @@ async fn database_only_restore_does_not_mix_current_media() {
     old_pool.close().await;
     assert!(destination.join("media/inspections/i1/photo.jpg").is_file());
 
-    stage_restore_at(&destination, &source.join(DATABASE_FILE), true)
+    stage_restore_at(&destination, &source.join(DATABASE_FILE), true, Some(true))
         .await
         .unwrap();
     apply_pending_restore(&destination).await.unwrap();
@@ -594,5 +604,106 @@ fn prune_old_artifacts_keeps_newest_and_ignores_other_prefixes() {
     assert!(!remaining.iter().any(|name| name == "backup-2026-01-00"));
     assert!(!remaining.iter().any(|name| name == "backup-2026-01-01"));
     assert!(remaining.iter().any(|name| name == "backup-2026-01-06"));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn stage_restore_requires_explicit_confirmation() {
+    let source = temp_root("confirm-source");
+    let pool = seeded_installation(&source).await;
+    pool.close().await;
+    let destination = temp_root("confirm-destination");
+    fs::create_dir_all(&destination).unwrap();
+
+    // Without confirmation (missing or false) nothing is staged, even
+    // though the legacy source itself would be accepted with allow_legacy.
+    for confirm in [None, Some(false)] {
+        let error = stage_restore_at(&destination, &source, true, confirm)
+            .await
+            .unwrap_err();
+        assert!(error.contains("Confirmação necessária"), "{error}");
+        assert!(!destination.join("restore.journal.json").exists());
+        assert!(!destination.join("restore.pending").exists());
+    }
+
+    // With explicit confirmation the restore is staged as before.
+    stage_restore_at(&destination, &source, true, Some(true))
+        .await
+        .unwrap();
+    assert!(destination.join("restore.journal.json").is_file());
+    let _ = fs::remove_dir_all(source);
+    let _ = fs::remove_dir_all(destination);
+}
+
+#[tokio::test]
+async fn portable_tables_reads_one_consistent_snapshot() {
+    let root = temp_root("portable-snapshot");
+    let pool = seeded_installation(&root).await;
+
+    // Pin the read snapshot, then write through another connection: the
+    // export reads must keep seeing the state from before the write.
+    let mut tx = pool.begin().await.unwrap();
+    let before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meliponaries")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(before, 1);
+    sqlx::query("INSERT INTO meliponaries(id,name) VALUES('m2','Segundo')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let tables = super::exports::read_portable_tables(&mut tx).await.unwrap();
+    assert_eq!(tables.meliponaries.len(), 1);
+    tx.commit().await.unwrap();
+
+    // A fresh export sees the new row.
+    let tables = portable_tables(&pool).await.unwrap();
+    assert_eq!(tables.meliponaries.len(), 2);
+
+    pool.close().await;
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn write_new_artifact_never_truncates_previous_export_on_name_collision() {
+    let root = temp_root("export-collision");
+    fs::create_dir_all(&root).unwrap();
+    let stem = "estrutura-20260829-170000";
+
+    let mut first_suffixes = ["aaaaaaaa"].into_iter();
+    let first = super::exports::write_new_artifact_with_suffixes(
+        &root,
+        stem,
+        "json",
+        b"first export",
+        "erro",
+        move || first_suffixes.next().unwrap().to_owned(),
+    )
+    .unwrap();
+    assert_eq!(
+        first.file_name().unwrap(),
+        "estrutura-20260829-170000-aaaaaaaa.json"
+    );
+
+    // Same second, first drawn suffix collides with the previous export:
+    // it must draw another name instead of truncating the earlier file.
+    let mut second_suffixes = ["aaaaaaaa", "bbbbbbbb"].into_iter();
+    let second = super::exports::write_new_artifact_with_suffixes(
+        &root,
+        stem,
+        "json",
+        b"second export",
+        "erro",
+        move || second_suffixes.next().unwrap().to_owned(),
+    )
+    .unwrap();
+    assert_eq!(
+        second.file_name().unwrap(),
+        "estrutura-20260829-170000-bbbbbbbb.json"
+    );
+    assert_eq!(fs::read(&first).unwrap(), b"first export");
+    assert_eq!(fs::read(&second).unwrap(), b"second export");
+
     let _ = fs::remove_dir_all(root);
 }

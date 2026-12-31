@@ -47,14 +47,31 @@ pub async fn reactivate_meliponary(
         .map_err(message)
 }
 
+// Finding 9: hard deletes require explicit user confirmation validated in
+// the backend. The frontend only sends `confirm: true` after the existing
+// ReasonDialog ("Excluir definitivamente"); the guarded wrappers below keep
+// that check ahead of any mutation and stay directly testable.
+async fn delete_meliponary_confirmed(
+    pool: &SqlitePool,
+    input: EntityAction,
+    confirm: Option<bool>,
+) -> Result<(), String> {
+    crate::require_confirmation(
+        confirm,
+        "Confirmação necessária: excluir o meliponário exige confirmação explícita do usuário.",
+    )?;
+    master_data::delete_meliponary(pool, input)
+        .await
+        .map_err(message)
+}
+
 #[tauri::command]
 pub async fn delete_meliponary(
     pool: State<'_, SqlitePool>,
     input: EntityAction,
+    confirm: Option<bool>,
 ) -> Result<(), String> {
-    master_data::delete_meliponary(&pool, input)
-        .await
-        .map_err(message)
+    delete_meliponary_confirmed(&pool, input, confirm).await
 }
 
 #[tauri::command]
@@ -87,14 +104,27 @@ pub async fn reactivate_species(
         .map_err(message)
 }
 
+async fn delete_species_confirmed(
+    pool: &SqlitePool,
+    input: EntityAction,
+    confirm: Option<bool>,
+) -> Result<(), String> {
+    crate::require_confirmation(
+        confirm,
+        "Confirmação necessária: excluir a espécie exige confirmação explícita do usuário.",
+    )?;
+    master_data::delete_species(pool, input)
+        .await
+        .map_err(message)
+}
+
 #[tauri::command]
 pub async fn delete_species(
     pool: State<'_, SqlitePool>,
     input: EntityAction,
+    confirm: Option<bool>,
 ) -> Result<(), String> {
-    master_data::delete_species(&pool, input)
-        .await
-        .map_err(message)
+    delete_species_confirmed(&pool, input, confirm).await
 }
 
 #[tauri::command]
@@ -102,9 +132,25 @@ pub async fn edit_box(pool: State<'_, SqlitePool>, input: EditBox) -> Result<Hiv
     master_data::edit_box(&pool, input).await.map_err(message)
 }
 
+async fn delete_box_confirmed(
+    pool: &SqlitePool,
+    input: EntityAction,
+    confirm: Option<bool>,
+) -> Result<(), String> {
+    crate::require_confirmation(
+        confirm,
+        "Confirmação necessária: excluir a caixa exige confirmação explícita do usuário.",
+    )?;
+    master_data::delete_box(pool, input).await.map_err(message)
+}
+
 #[tauri::command]
-pub async fn delete_box(pool: State<'_, SqlitePool>, input: EntityAction) -> Result<(), String> {
-    master_data::delete_box(&pool, input).await.map_err(message)
+pub async fn delete_box(
+    pool: State<'_, SqlitePool>,
+    input: EntityAction,
+    confirm: Option<bool>,
+) -> Result<(), String> {
+    delete_box_confirmed(&pool, input, confirm).await
 }
 
 #[tauri::command]
@@ -114,11 +160,27 @@ pub async fn edit_colony(pool: State<'_, SqlitePool>, input: EditColony) -> Resu
         .map_err(message)
 }
 
-#[tauri::command]
-pub async fn delete_colony(pool: State<'_, SqlitePool>, input: EntityAction) -> Result<(), String> {
-    master_data::delete_colony(&pool, input)
+async fn delete_colony_confirmed(
+    pool: &SqlitePool,
+    input: EntityAction,
+    confirm: Option<bool>,
+) -> Result<(), String> {
+    crate::require_confirmation(
+        confirm,
+        "Confirmação necessária: excluir a colônia exige confirmação explícita do usuário.",
+    )?;
+    master_data::delete_colony(pool, input)
         .await
         .map_err(message)
+}
+
+#[tauri::command]
+pub async fn delete_colony(
+    pool: State<'_, SqlitePool>,
+    input: EntityAction,
+    confirm: Option<bool>,
+) -> Result<(), String> {
+    delete_colony_confirmed(&pool, input, confirm).await
 }
 
 #[tauri::command]
@@ -318,4 +380,86 @@ pub async fn reverse_colony_movement(
     reversals::reverse_movement(&pool, input)
         .await
         .map_err(message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn seeded_pool() -> SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../migrations").run(&pool).await.unwrap();
+        for sql in [
+            "INSERT INTO meliponaries(id,name) VALUES('m1','Principal')",
+            "INSERT INTO species(id,common_name) VALUES('s1','Jataí')",
+            "INSERT INTO boxes(id,meliponary_id,code) VALUES('b1','m1','CX-001')",
+            "INSERT INTO colonies(id,meliponary_id,species_id,code,installed_at) \
+             VALUES('c1','m1','s1','JAT-001','2026-01-01 09:00:00')",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        pool
+    }
+
+    fn action(id: &str) -> EntityAction {
+        EntityAction {
+            id: id.to_owned(),
+            reason: "Cadastro de teste".to_owned(),
+        }
+    }
+
+    async fn count(pool: &SqlitePool, table: &str) -> i64 {
+        // Table names are internal constants, never user input.
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn hard_deletes_require_explicit_confirmation() {
+        let pool = seeded_pool().await;
+
+        // Missing or false confirmation refuses every hard delete and
+        // leaves all rows untouched.
+        for confirm in [None, Some(false)] {
+            let errors = [
+                delete_colony_confirmed(&pool, action("c1"), confirm).await,
+                delete_box_confirmed(&pool, action("b1"), confirm).await,
+                delete_species_confirmed(&pool, action("s1"), confirm).await,
+                delete_meliponary_confirmed(&pool, action("m1"), confirm).await,
+            ];
+            for error in errors {
+                let error = error.unwrap_err();
+                assert!(error.contains("Confirmação necessária"), "{error}");
+            }
+            assert_eq!(count(&pool, "colonies").await, 1);
+            assert_eq!(count(&pool, "boxes").await, 1);
+            assert_eq!(count(&pool, "species").await, 1);
+            assert_eq!(count(&pool, "meliponaries").await, 1);
+        }
+
+        // With explicit confirmation the deletes execute (dependency order).
+        delete_colony_confirmed(&pool, action("c1"), Some(true))
+            .await
+            .unwrap();
+        delete_box_confirmed(&pool, action("b1"), Some(true))
+            .await
+            .unwrap();
+        delete_species_confirmed(&pool, action("s1"), Some(true))
+            .await
+            .unwrap();
+        delete_meliponary_confirmed(&pool, action("m1"), Some(true))
+            .await
+            .unwrap();
+        assert_eq!(count(&pool, "colonies").await, 0);
+        assert_eq!(count(&pool, "boxes").await, 0);
+        assert_eq!(count(&pool, "species").await, 0);
+        assert_eq!(count(&pool, "meliponaries").await, 0);
+    }
 }
