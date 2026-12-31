@@ -19,8 +19,16 @@ const BACKUP_FORMAT: &str = "meliponariomanager-backup";
 const BACKUP_FORMAT_VERSION: u32 = 1;
 const PORTABLE_FORMAT: &str = "meliponariomanager-portable-json";
 const PORTABLE_FORMAT_VERSION: u32 = 1;
-const CURRENT_SCHEMA_VERSION: i64 = 17;
-const MIN_SUPPORTED_SCHEMA_VERSION: i64 = 12;
+use crate::database::{CURRENT_SCHEMA_VERSION, MIN_SUPPORTED_SCHEMA_VERSION};
+
+/// Marcador devolvido ao frontend quando a origem é legada (sem manifest)
+/// e ainda não houve confirmação explícita do usuário (default aprovado).
+pub(crate) const LEGACY_CONFIRMATION_REQUIRED: &str = "LEGACY_CONFIRMATION_REQUIRED";
+
+/// Trava de mutação de mídia: backup/restauração pegam a trava exclusiva;
+/// importar/remover foto ou anexo pega a compartilhada. Assim o snapshot
+/// banco×mídia do backup não muda no meio da cópia (achado 3).
+pub(crate) static MEDIA_MUTATION_LOCK: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 const DATABASE_FILE: &str = "meliponario.db";
 const MEDIA_ROOT: &str = "media";
 const BACKUP_MANIFEST: &str = "manifest.json";
@@ -50,6 +58,9 @@ struct BackupManifest {
     app_version: String,
     schema_version: i64,
     database: String,
+    /// SHA-256 do arquivo do banco. Ausente só em manifests antigos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    database_sha256: Option<String>,
     media_root: String,
     assets: Vec<BackupAsset>,
 }
@@ -68,6 +79,13 @@ struct ValidatedRestoreSource {
     media: Option<PathBuf>,
     schema_version: i64,
     manifest: Option<BackupManifest>,
+    database_sha256: String,
+}
+
+impl ValidatedRestoreSource {
+    fn is_legacy(&self) -> bool {
+        self.manifest.is_none()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -130,6 +148,63 @@ fn ensure_plain_relative_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn sync_file(path: &Path) -> Result<(), String> {
+    let file = fs::File::open(path)
+        .map_err(|_| storage_error("Não foi possível sincronizar um arquivo."))?;
+    file.sync_all()
+        .map_err(|_| storage_error("Não foi possível sincronizar um arquivo."))
+}
+
+#[cfg(unix)]
+pub(crate) fn sync_dir(path: &Path) -> Result<(), String> {
+    let dir = fs::File::open(path)
+        .map_err(|_| storage_error("Não foi possível sincronizar um diretório."))?;
+    dir.sync_all()
+        .map_err(|_| storage_error("Não foi possível sincronizar um diretório."))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn sync_dir(_path: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// ID vindo de um banco (possivelmente forjado) nunca pode virar componente
+/// de caminho com separador ou `..` (achado 6).
+pub(crate) fn ensure_safe_id_component(id: &str) -> Result<(), String> {
+    let valid = !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('.')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if valid {
+        Ok(())
+    } else {
+        Err("O banco contém um identificador inválido para caminho de arquivo.".to_owned())
+    }
+}
+
+/// Escrita atômica: grava em temporário no mesmo diretório, sincroniza e
+/// renomeia por cima do destino.
+pub(crate) fn write_file_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| storage_error("Não foi possível gravar um arquivo."))?;
+    let temp = parent.join(format!(".tmp-{}", Uuid::new_v4()));
+    let result = (|| {
+        fs::write(&temp, bytes)
+            .map_err(|_| storage_error("Não foi possível gravar um arquivo."))?;
+        sync_file(&temp)?;
+        fs::rename(&temp, path)
+            .map_err(|_| storage_error("Não foi possível gravar um arquivo."))?;
+        sync_dir(parent)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
 fn lower_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut output = String::with_capacity(bytes.len() * 2);
@@ -182,6 +257,7 @@ fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
         } else if file_type.is_file() {
             fs::copy(&source_path, &target_path)
                 .map_err(|_| storage_error("Não foi possível copiar um arquivo gerenciado."))?;
+            sync_file(&target_path)?;
         }
     }
     Ok(())
@@ -241,29 +317,21 @@ fn collect_assets(root: &Path) -> Result<Vec<BackupAsset>, String> {
 }
 
 async fn database_schema_version(pool: &SqlitePool) -> Result<i64, String> {
-    let version: Option<i64> =
-        sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations WHERE success = 1")
-            .fetch_one(pool)
-            .await
-            .map_err(|_| {
-                "O banco não possui histórico de schema reconhecido pelo MeliponarioManager."
-                    .to_owned()
-            })?;
-    version.ok_or_else(|| "O banco não possui uma versão de schema reconhecida.".to_owned())
+    crate::database::schema_version(pool).await
 }
 
 mod backup;
 mod exports;
 mod restore;
 
-pub use restore::apply_pending_restore;
+pub use restore::{apply_pending_restore, confirm_restore_applied, rollback_pending_restore};
 
 #[cfg(test)]
 use backup::create_backup_at;
 #[cfg(test)]
 use exports::portable_tables;
 #[cfg(test)]
-use restore::{stage_restore_at, validate_restore_source};
+use restore::{stage_restore_at, validate_restore_source, RestoreJournal};
 
 #[tauri::command]
 pub async fn create_full_backup(
@@ -293,8 +361,9 @@ pub async fn generate_management_report(
 pub async fn stage_restore(
     app: AppHandle,
     backup_path: String,
+    allow_legacy: bool,
 ) -> Result<RestoreStageResult, String> {
-    restore::stage_restore(app, backup_path).await
+    restore::stage_restore(app, backup_path, allow_legacy).await
 }
 
 #[cfg(test)]

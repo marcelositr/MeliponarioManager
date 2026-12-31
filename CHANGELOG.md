@@ -6,6 +6,15 @@ O formato segue os princípios do [Keep a Changelog](https://keepachangelog.com/
 
 ## [Unreleased]
 
+### Fixed
+
+- Restauração crash-safe: conjunto staged publicado por rename com journal de fases retomável, revalidação antes da troca, isolamento de conjunto adulterado e rollback mantido até o banco restaurado abrir e migrar (com recuperação automática do estado anterior se ele não abrir).
+- WAL/SHM movem junto com o banco na troca e o backup de segurança pré-restauração usa `VACUUM INTO`, sem perder transações pendentes.
+- Backup completo como snapshot consistente banco×mídia: trava de mutação de mídia durante a cópia, montagem em diretório temporário, manifest por último com SHA-256 do banco e validação das referências do banco contra o manifest antes de publicar.
+- Backup sem manifest tratado como legado/incompleto: restauração só com confirmação explícita do usuário; restauração só de banco não mistura a mídia atual.
+- Validação do banco restaurado completa: `foreign_key_check`, tabelas/colunas da versão declarada, histórico de migrations contíguo e identificadores seguros para caminho.
+- Snapshot automático pré-migration, erro claro para banco criado por versão mais nova e single-instance (segunda abertura só foca a janela).
+
 ## [0.8.1] - 2026-09-01
 
 ### Added

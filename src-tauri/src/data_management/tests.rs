@@ -123,8 +123,10 @@ async fn backup_manifest_restore_recovers_database_and_assets() {
     let destination = temp_root("backup-destination");
     fs::create_dir_all(&destination).unwrap();
     fs::write(destination.join(DATABASE_FILE), b"previous-state").unwrap();
-    stage_restore_at(&destination, &backup).await.unwrap();
-    apply_pending_restore(&destination).unwrap();
+    stage_restore_at(&destination, &backup, false)
+        .await
+        .unwrap();
+    apply_pending_restore(&destination).await.unwrap();
 
     let restored = crate::database::initialize(&destination.join(DATABASE_FILE))
         .await
@@ -202,7 +204,7 @@ async fn restore_rejects_corrupt_incompatible_and_incomplete_backups_without_tou
 
     let corrupt = root.join("corrupt.db");
     fs::write(&corrupt, b"not sqlite").unwrap();
-    assert!(stage_restore_at(&root, &corrupt).await.is_err());
+    assert!(stage_restore_at(&root, &corrupt, true).await.is_err());
     assert_eq!(fs::read(&current).unwrap(), b"keep-current");
 
     let source = temp_root("restore-source");
@@ -222,7 +224,7 @@ async fn restore_rejects_corrupt_incompatible_and_incomplete_backups_without_tou
         serde_json::to_vec_pretty(&manifest).unwrap(),
     )
     .unwrap();
-    assert!(stage_restore_at(&root, &backup).await.is_err());
+    assert!(stage_restore_at(&root, &backup, false).await.is_err());
     assert_eq!(fs::read(&current).unwrap(), b"keep-current");
 
     fs::write(&manifest_path, &original_manifest).unwrap();
@@ -233,15 +235,15 @@ async fn restore_rejects_corrupt_incompatible_and_incomplete_backups_without_tou
     changed_asset[0] ^= 0xff;
     fs::write(backup.join(changed), &changed_asset).unwrap();
     assert_eq!(changed_asset.len(), original_asset.len());
-    assert!(stage_restore_at(&root, &backup).await.is_err());
+    assert!(stage_restore_at(&root, &backup, false).await.is_err());
     assert_eq!(fs::read(&current).unwrap(), b"keep-current");
     fs::write(backup.join(changed), original_asset).unwrap();
 
     let missing = &manifest.assets[0].relative_path;
     fs::remove_file(backup.join(missing)).unwrap();
-    assert!(stage_restore_at(&root, &backup).await.is_err());
+    assert!(stage_restore_at(&root, &backup, false).await.is_err());
     assert_eq!(fs::read(&current).unwrap(), b"keep-current");
-    assert!(!root.join("restore.pending.db").exists());
+    assert!(!root.join("restore.pending").exists());
 
     let _ = fs::remove_dir_all(root);
     let _ = fs::remove_dir_all(source);
@@ -280,4 +282,290 @@ async fn portable_json_is_versioned_structural_and_does_not_embed_assets() {
     );
     pool.close().await;
     let _ = fs::remove_dir_all(root);
+}
+
+async fn staged_destination(label: &str) -> (PathBuf, PathBuf) {
+    // Origem semeada -> backup completo -> destino com estado anterior,
+    // restauração preparada (staged) e ainda não aplicada.
+    let source = temp_root(&format!("{label}-source"));
+    let pool = seeded_installation(&source).await;
+    let backup = source.join("backup-test");
+    create_backup_at(&pool, &source, &backup, "20260829-170000")
+        .await
+        .unwrap();
+    pool.close().await;
+
+    let destination = temp_root(&format!("{label}-destination"));
+    let old_pool = seeded_installation(&destination).await;
+    sqlx::query("UPDATE meliponaries SET name = 'Antigo'")
+        .execute(&old_pool)
+        .await
+        .unwrap();
+    old_pool.close().await;
+    stage_restore_at(&destination, &backup, false)
+        .await
+        .unwrap();
+    let _ = fs::remove_dir_all(source);
+    (destination, backup)
+}
+
+async fn meliponary_name(root: &Path) -> String {
+    let pool = crate::database::initialize(&root.join(DATABASE_FILE))
+        .await
+        .unwrap();
+    let name: String = sqlx::query_scalar("SELECT name FROM meliponaries WHERE id = 'm1'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    name
+}
+
+#[tokio::test]
+async fn legacy_backup_requires_explicit_confirmation() {
+    let source = temp_root("legacy-source");
+    let pool = seeded_installation(&source).await;
+    pool.close().await;
+    let destination = temp_root("legacy-destination");
+    fs::create_dir_all(&destination).unwrap();
+
+    // Pasta sem manifest = legado/incompleto: sem confirmação, recusa.
+    let error = stage_restore_at(&destination, &source, false)
+        .await
+        .unwrap_err();
+    assert!(error.contains(LEGACY_CONFIRMATION_REQUIRED), "{error}");
+    assert!(!destination.join("restore.journal.json").exists());
+
+    // Com confirmação explícita, prepara.
+    stage_restore_at(&destination, &source, true).await.unwrap();
+    assert!(destination.join("restore.journal.json").is_file());
+    let _ = fs::remove_dir_all(source);
+    let _ = fs::remove_dir_all(destination);
+}
+
+#[tokio::test]
+async fn database_only_restore_does_not_mix_current_media() {
+    let source = temp_root("db-only-source");
+    let pool = seeded_installation(&source).await;
+    pool.close().await;
+    let destination = temp_root("db-only-destination");
+    let old_pool = seeded_installation(&destination).await;
+    old_pool.close().await;
+    assert!(destination.join("media/inspections/i1/photo.jpg").is_file());
+
+    stage_restore_at(&destination, &source.join(DATABASE_FILE), true)
+        .await
+        .unwrap();
+    apply_pending_restore(&destination).await.unwrap();
+    // Mídia atual não fica misturada com o banco restaurado.
+    assert!(!destination.join("media/inspections/i1/photo.jpg").exists());
+    assert!(destination
+        .join("restore.rollback-media/inspections/i1/photo.jpg")
+        .is_file());
+    confirm_restore_applied(&destination).unwrap();
+    assert!(!destination.join("restore.rollback-media").exists());
+    let _ = fs::remove_dir_all(source);
+    let _ = fs::remove_dir_all(destination);
+}
+
+#[tokio::test]
+async fn forged_backup_with_unreferenced_manifest_gap_is_rejected() {
+    let source = temp_root("forged-source");
+    let pool = seeded_installation(&source).await;
+    let backup = source.join("backup-test");
+    create_backup_at(&pool, &source, &backup, "20260829-170000")
+        .await
+        .unwrap();
+    pool.close().await;
+
+    // Forja: apaga uma foto referenciada e tira ela do manifest para o
+    // manifest continuar "consistente" consigo mesmo. O cruzamento
+    // banco×manifest precisa pegar.
+    let manifest_path = backup.join(BACKUP_MANIFEST);
+    let mut manifest: BackupManifest =
+        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let removed = manifest.assets.remove(0);
+    fs::remove_file(backup.join(&removed.relative_path)).unwrap();
+    fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    assert!(validate_restore_source(&backup).await.is_err());
+
+    // Forja 2: troca o banco depois do manifest (hash do banco diverge).
+    let backup2 = source.join("backup-test-2");
+    let pool = crate::database::initialize(&source.join(DATABASE_FILE))
+        .await
+        .unwrap();
+    create_backup_at(&pool, &source, &backup2, "20260829-170001")
+        .await
+        .unwrap();
+    pool.close().await;
+    let other = temp_root("forged-other");
+    let other_pool = seeded_installation(&other).await;
+    other_pool.close().await;
+    fs::copy(other.join(DATABASE_FILE), backup2.join(DATABASE_FILE)).unwrap();
+    assert!(validate_restore_source(&backup2).await.is_err());
+    let _ = fs::remove_dir_all(source);
+    let _ = fs::remove_dir_all(other);
+}
+
+#[tokio::test]
+async fn restore_rejects_traversal_id_and_fk_violation() {
+    let source = temp_root("traversal-source");
+    let pool = seeded_installation(&source).await;
+    let mut conn = pool.acquire().await.unwrap();
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE inspection_photos SET inspection_id = '../escape' WHERE id = 'ph1'")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    drop(conn);
+    pool.close().await;
+    assert!(validate_restore_source(&source).await.is_err());
+    let _ = fs::remove_dir_all(source);
+}
+
+#[tokio::test]
+async fn apply_revalidates_staged_set_and_quarantines_tampering() {
+    let (destination, _backup) = staged_destination("tamper").await;
+    // Adultera o banco staged depois da validação do stage.
+    let staged_db = destination.join("restore.pending").join(DATABASE_FILE);
+    let mut bytes = fs::read(&staged_db).unwrap();
+    bytes[100] ^= 0xff;
+    fs::write(&staged_db, bytes).unwrap();
+
+    assert!(apply_pending_restore(&destination).await.is_err());
+    assert_eq!(meliponary_name(&destination).await, "Antigo");
+    assert!(!destination.join("restore.journal.json").exists());
+    let quarantined = fs::read_dir(&destination)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("restore.failed-")
+        });
+    assert!(quarantined);
+    let _ = fs::remove_dir_all(destination);
+}
+
+#[tokio::test]
+async fn crash_between_db_and_media_swap_resumes() {
+    let (destination, _backup) = staged_destination("crash-media").await;
+    // Simula crash após a troca do banco, antes da mídia: journal em
+    // db-swapped, banco novo no lugar, mídia antiga ainda no lugar.
+    let pending = destination.join("restore.pending");
+    fs::rename(
+        destination.join(DATABASE_FILE),
+        destination.join("restore.rollback.db"),
+    )
+    .unwrap();
+    fs::rename(pending.join(DATABASE_FILE), destination.join(DATABASE_FILE)).unwrap();
+    let mut journal: RestoreJournal =
+        serde_json::from_slice(&fs::read(destination.join("restore.journal.json")).unwrap())
+            .unwrap();
+    journal.phase = "db-swapped".to_owned();
+    fs::write(
+        destination.join("restore.journal.json"),
+        serde_json::to_vec_pretty(&journal).unwrap(),
+    )
+    .unwrap();
+
+    apply_pending_restore(&destination).await.unwrap();
+    assert_eq!(meliponary_name(&destination).await, "Principal");
+    assert!(destination.join("media/inspections/i1/photo.jpg").is_file());
+    // Rollback continua presente até a confirmação de abertura.
+    assert!(destination.join("restore.rollback.db").is_file());
+    confirm_restore_applied(&destination).unwrap();
+    assert!(!destination.join("restore.rollback.db").exists());
+    let _ = fs::remove_dir_all(destination);
+}
+
+#[tokio::test]
+async fn crash_mid_db_swap_never_discards_rollback() {
+    let (destination, _backup) = staged_destination("crash-db").await;
+    // Simula crash após mover o banco atual para rollback e antes de
+    // promover o pending: journal ainda em safety-done.
+    fs::rename(
+        destination.join(DATABASE_FILE),
+        destination.join("restore.rollback.db"),
+    )
+    .unwrap();
+    let mut journal: RestoreJournal =
+        serde_json::from_slice(&fs::read(destination.join("restore.journal.json")).unwrap())
+            .unwrap();
+    journal.phase = "safety-done".to_owned();
+    fs::write(
+        destination.join("restore.journal.json"),
+        serde_json::to_vec_pretty(&journal).unwrap(),
+    )
+    .unwrap();
+
+    apply_pending_restore(&destination).await.unwrap();
+    assert_eq!(meliponary_name(&destination).await, "Principal");
+    assert!(destination.join("restore.rollback.db").is_file());
+    let _ = fs::remove_dir_all(destination);
+}
+
+#[tokio::test]
+async fn orphan_pending_without_journal_is_ignored() {
+    let destination = temp_root("orphan-pending");
+    let pool = seeded_installation(&destination).await;
+    pool.close().await;
+    fs::create_dir_all(destination.join("restore.pending")).unwrap();
+    fs::write(
+        destination.join("restore.pending").join(DATABASE_FILE),
+        b"lixo",
+    )
+    .unwrap();
+    apply_pending_restore(&destination).await.unwrap();
+    assert_eq!(meliponary_name(&destination).await, "Principal");
+    assert!(!destination.join("restore.pending").exists());
+    let _ = fs::remove_dir_all(destination);
+}
+
+#[tokio::test]
+async fn wal_moves_with_database_and_safety_backup_captures_it() {
+    let (destination, _backup) = staged_destination("wal").await;
+    // WAL/SHM pendentes do banco atual (crash anterior).
+    fs::write(destination.join("meliponario.db-wal"), b"wal-frames").unwrap();
+    fs::write(destination.join("meliponario.db-shm"), b"shm").unwrap();
+
+    apply_pending_restore(&destination).await.unwrap();
+    // WAL antigo não fica ao lado do banco restaurado; vai com o rollback.
+    assert!(!destination.join("meliponario.db-wal").exists());
+    assert_eq!(
+        fs::read(destination.join("restore.rollback.db-wal")).unwrap(),
+        b"wal-frames"
+    );
+    // Safety backup existe e contém banco consistente (VACUUM INTO).
+    let safety = fs::read_dir(destination.join("backups"))
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("pre-restore-")
+        })
+        .expect("safety backup");
+    assert!(safety.path().join(DATABASE_FILE).is_file());
+    let _ = fs::remove_dir_all(destination);
+}
+
+#[tokio::test]
+async fn rollback_restores_previous_state_when_new_database_fails() {
+    let (destination, _backup) = staged_destination("rollback").await;
+    apply_pending_restore(&destination).await.unwrap();
+    assert_eq!(meliponary_name(&destination).await, "Principal");
+    assert!(rollback_pending_restore(&destination).unwrap());
+    assert_eq!(meliponary_name(&destination).await, "Antigo");
+    assert!(!destination.join("restore.journal.json").exists());
+    let _ = fs::remove_dir_all(destination);
 }
