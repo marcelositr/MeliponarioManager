@@ -144,6 +144,8 @@ Consulte [SECURITY.md](../SECURITY.md) para relato de vulnerabilidades.
 
 ## Decisões relacionadas
 
+- **Edition Rust 2021 mantida por decisão consciente** (revisado em 2026-12-31, auditoria achado 47): o backend compila com a toolchain fixada em `rust-toolchain.toml` e não há ganho concreto hoje em migrar para a edition 2024; a migração entra quando houver motivo observável (dependência que exija, recurso necessário ou janela de manutenção dedicada), não por estética. O `rust-version` do `Cargo.toml` é o MSRV declarado, distinto da toolchain de desenvolvimento/CI.
+
 - [Modelo de domínio](DOMAIN.md)
 - [Agenda operacional](AGENDA.md)
 - [Transporte temporário](TRANSPORT.md)

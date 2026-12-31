@@ -32,7 +32,7 @@ npm run tauri -- build --no-bundle
 
 Assim, a branch protegida recebe uma validação integrada completa sem transformar cada iteração de desenvolvimento em um build desktop pesado.
 
-O ambiente Linux usa Node.js 22 e Rust 1.94.1. A mesma versão Rust está fixada em `rust-toolchain.toml`.
+O ambiente Linux usa Node.js 22 (`.nvmrc`) e o Rust fixado em `rust-toolchain.toml`, fonte única da versão da toolchain.
 
 ## Workflow de bundles
 

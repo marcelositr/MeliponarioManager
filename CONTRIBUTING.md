@@ -8,8 +8,8 @@ Consulte o [índice da documentação](docs/README.md) e, para mudanças funcion
 
 Requisitos de desenvolvimento:
 
-- Node.js 22;
-- Rust 1.94.1 com `rustfmt` e `clippy`;
+- Node.js 22 (ver `.nvmrc` e `engines` no `package.json`);
+- Rust conforme `rust-toolchain.toml` (fonte única da versão, com `rustfmt` e `clippy`);
 - dependências nativas exigidas pelo Tauri 2 na plataforma usada;
 - npm para instalar as dependências fixadas em `package-lock.json`.
 

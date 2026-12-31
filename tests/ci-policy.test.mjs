@@ -1,20 +1,23 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
 
-const workflows = [
-  "ci.yml",
-  "ci-main.yml",
-  "build-bundles.yml",
-  "wiki.yml",
-  "security-audit.yml",
-];
+// Discover workflows instead of listing them by hand (finding 41): a new
+// workflow file is covered by the generic policy tests automatically.
+const workflowsDir = new URL("../.github/workflows/", import.meta.url);
+
+async function discoverWorkflows() {
+  const entries = await readdir(workflowsDir);
+  return entries.filter((name) => /\.ya?ml$/.test(name)).sort();
+}
 
 async function workflow(name) {
-  return readFile(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
+  return readFile(new URL(name, workflowsDir), "utf8");
 }
 
 test("external GitHub Actions are pinned to immutable full SHAs", async () => {
+  const workflows = await discoverWorkflows();
+  assert.ok(workflows.length > 0, "at least one workflow should be discovered");
   for (const name of workflows) {
     const source = await workflow(name);
     const uses = [...source.matchAll(/^\s*uses:\s*([^\s#]+)(?:\s*#.*)?$/gm)].map((match) => match[1]);
@@ -26,6 +29,8 @@ test("external GitHub Actions are pinned to immutable full SHAs", async () => {
 });
 
 test("checkout credentials are not persisted in repository workflows", async () => {
+  const workflows = await discoverWorkflows();
+  assert.ok(workflows.length > 0, "at least one workflow should be discovered");
   for (const name of workflows) {
     const source = await workflow(name);
     const checkoutCount = [...source.matchAll(/uses: actions\/checkout@[0-9a-f]{40}/g)].length;
@@ -105,13 +110,13 @@ test("dependency security audit is isolated, pinned, scheduled and caches its pi
   assert.match(source, /src-tauri\/Cargo\.toml/);
   assert.match(source, /src-tauri\/Cargo\.lock/);
   assert.match(source, /cron: "45 12 \* \* 1"/);
-  assert.match(source, /npm audit --audit-level=high/);
+  assert.match(source, /npm audit --audit-level=moderate/);
   assert.match(source, /Swatinem\/rust-cache@[0-9a-f]{40}/);
   assert.match(source, /cache-targets:\s*false/);
   assert.match(source, /cache-all-crates:\s*true/);
   assert.match(source, /shared-key:\s*cargo-audit-0\.22\.2/);
   assert.match(source, /cargo install cargo-audit --version 0\.22\.2 --locked/);
-  assert.match(source, /working-directory: src-tauri\n\s+run: cargo audit/);
+  assert.match(source, /working-directory: src-tauri\n\s+run: cargo audit --deny unsound --deny yanked/);
   assert.doesNotMatch(source, /required_status_checks|jobs:\n\s+check:/);
 });
 
@@ -122,4 +127,29 @@ test("local desktop commands regenerate ignored bundle icons", async () => {
   assert.equal(packageJson.scripts["predesktop:build"], "npm run icons && npm run bundle:check");
   assert.equal(packageJson.scripts["desktop:dev"], "tauri dev");
   assert.equal(packageJson.scripts["desktop:build"], "tauri build");
+});
+
+test("windows backend is exercised on pull requests and weekly (finding 24)", async () => {
+  const source = await workflow("ci.yml");
+  assert.match(source, /windows-check:/);
+  assert.match(source, /runs-on: windows-2022/);
+  assert.match(source, /schedule:/);
+  assert.match(source, /cargo check --locked/);
+});
+
+test("rust toolchain version has a single source of truth (finding 43)", async () => {
+  for (const name of await discoverWorkflows()) {
+    const source = await workflow(name);
+    assert.doesNotMatch(source, /toolchain: 1\.94\.1/, `${name} must read rust-toolchain.toml`);
+    if (source.includes("dtolnay/rust-toolchain@")) {
+      assert.match(source, /rust-toolchain\.toml/, `${name} should read the toolchain file`);
+    }
+  }
+});
+
+test("bundles publish SHA256SUMS checksums (finding 46)", async () => {
+  const source = await workflow("build-bundles.yml");
+  assert.match(source, /SHA256SUMS/);
+  assert.match(source, /sha256sum/);
+  assert.doesNotMatch(source, /windows-latest/);
 });

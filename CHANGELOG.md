@@ -6,8 +6,13 @@ O formato segue os princípios do [Keep a Changelog](https://keepachangelog.com/
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-31
+
 ### Changed
 
+- Fechamento da auditoria profunda (Fase 6): testes comportamentais das libs do frontend (navegação, apresentação, relatórios e APIs com IPC simulado) e descoberta automática de testes e de workflows, sem listas manuais para esquecer arquivo novo.
+- Toolchain com fonte única: `rust-toolchain.toml` manda na versão Rust (workflows leem dele), Node 22 declarado em `.nvmrc`/`engines`, ranges de dependência estreitados nos manifests sem mudar as versões resolvidas nos lockfiles, e decisão consciente de manter a edition Rust 2021 registrada na arquitetura.
+- CI e distribuição (patch de workflows): backend exercitado também no Windows em PR e semanalmente com imagem pinada, piso de audit mais alto (`npm audit --audit-level=moderate`, `cargo audit --deny unsound --deny yanked`) e `SHA256SUMS` publicado junto aos bundles.
 - Dependências atualizadas em rodada completa: Tauri 2.13.1 com `@tauri-apps/api` 2.13.0, `@tauri-apps/cli` 2.13.1 e plugin-dialog 2.9.0 nos dois lados (JS e Rust), Vite 8.4.6, TypeScript 7.1.2, React 19.3.1, sqlx 0.9.1 e tokio 1.54.2, além das actions do CI.
 - Dependabot passa a rodar mensalmente, com grupos apenas de minor/patch, limite de 2 PRs abertos por ecossistema e updates major individuais.
 - Estabilidade do smoke WebDriver desktop na `main` reforçada.
@@ -210,7 +215,8 @@ O pipeline chegou a gerar o `.deb` no Linux e o instalador NSIS no Windows, mas 
 - Content Security Policy configurada para restringir a aplicação ao conteúdo local e aos protocolos necessários ao IPC e aos assets do Tauri.
 - Cabeçalho `X-Content-Type-Options: nosniff` habilitado na configuração da aplicação.
 
-[Unreleased]: https://github.com/marcelositr/MeliponarioManager/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/marcelositr/MeliponarioManager/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/marcelositr/MeliponarioManager/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/marcelositr/MeliponarioManager/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/marcelositr/MeliponarioManager/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/marcelositr/MeliponarioManager/releases/tag/v0.7.1
