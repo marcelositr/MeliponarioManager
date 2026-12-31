@@ -6,7 +6,7 @@ O comportamento atual está documentado nos manuais temáticos. O histórico de 
 
 ## Base atual
 
-A linha `0.8.x` oferece uma aplicação desktop local-first com:
+A linha `0.9.x` oferece uma aplicação desktop local-first com:
 
 - cadastros de meliponários, espécies, colônias e caixas;
 - inspeções, alimentação, produção, eventos e manutenção;
