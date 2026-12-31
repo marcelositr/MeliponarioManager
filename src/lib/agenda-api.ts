@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { InspectionPhoto } from "../types";
+import type { InspectionPhoto, PageParams } from "../types";
 import type {
   AgendaSummary,
   BoxOccupancyHistory,
@@ -34,5 +34,5 @@ export const completeMaintenanceTask = (input: CompleteMaintenanceTaskInput) => 
 export const getColonyRecordCenter = (colonyId: string) => invoke<ColonyRecordCenter>("get_colony_record_center", { colonyId });
 export const getBoxRecordCenter = (boxId: string) => invoke<BoxRecordCenter>("get_box_record_center", { boxId });
 export const getMeliponaryRecordCenter = (meliponaryId: string) => invoke<MeliponaryRecordCenter>("get_meliponary_record_center", { meliponaryId });
-export const listBoxOccupancies = (boxId: string) => invoke<BoxOccupancyHistory[]>("list_box_occupancies", { boxId });
-export const listBoxContextPhotos = (boxId: string) => invoke<InspectionPhoto[]>("list_box_context_photos", { boxId });
+export const listBoxOccupancies = (boxId: string, page?: PageParams) => invoke<BoxOccupancyHistory[]>("list_box_occupancies", { boxId, limit: page?.limit, offset: page?.offset });
+export const listBoxContextPhotos = (boxId: string, page?: PageParams) => invoke<InspectionPhoto[]>("list_box_context_photos", { boxId, limit: page?.limit, offset: page?.offset });

@@ -87,8 +87,14 @@ pub async fn get_lifecycle_count(pool: State<'_, SqlitePool>) -> Result<i64, Str
 }
 
 #[tauri::command]
-pub async fn list_alerts(pool: State<'_, SqlitePool>) -> Result<Vec<Alert>, String> {
-    alerts::list(&pool).await.map_err(message)
+pub async fn list_alerts(
+    pool: State<'_, SqlitePool>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<Vec<Alert>, String> {
+    alerts::list(&pool, repository::Page::from_options(limit, offset))
+        .await
+        .map_err(message)
 }
 
 #[tauri::command]
@@ -102,8 +108,14 @@ pub async fn create_meliponary(
 }
 
 #[tauri::command]
-pub async fn list_meliponaries(pool: State<'_, SqlitePool>) -> Result<Vec<Meliponary>, String> {
-    repository::list_meliponaries(&pool).await.map_err(message)
+pub async fn list_meliponaries(
+    pool: State<'_, SqlitePool>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<Vec<Meliponary>, String> {
+    repository::list_meliponaries(&pool, repository::Page::from_options(limit, offset))
+        .await
+        .map_err(message)
 }
 
 #[tauri::command]
@@ -117,8 +129,14 @@ pub async fn create_species(
 }
 
 #[tauri::command]
-pub async fn list_species(pool: State<'_, SqlitePool>) -> Result<Vec<Species>, String> {
-    repository::list_species(&pool).await.map_err(message)
+pub async fn list_species(
+    pool: State<'_, SqlitePool>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<Vec<Species>, String> {
+    repository::list_species(&pool, repository::Page::from_options(limit, offset))
+        .await
+        .map_err(message)
 }
 
 #[tauri::command]
@@ -130,8 +148,14 @@ pub async fn create_box(
 }
 
 #[tauri::command]
-pub async fn list_boxes(pool: State<'_, SqlitePool>) -> Result<Vec<HiveBox>, String> {
-    repository::list_boxes(&pool).await.map_err(message)
+pub async fn list_boxes(
+    pool: State<'_, SqlitePool>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<Vec<HiveBox>, String> {
+    repository::list_boxes(&pool, repository::Page::from_options(limit, offset))
+        .await
+        .map_err(message)
 }
 
 #[tauri::command]
@@ -146,10 +170,16 @@ pub async fn change_box_state(
 pub async fn list_box_state_history(
     pool: State<'_, SqlitePool>,
     box_id: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<BoxStateRecord>, String> {
-    box_states::list_by_box(&pool, &box_id)
-        .await
-        .map_err(message)
+    box_states::list_by_box(
+        &pool,
+        &box_id,
+        repository::Page::from_options(limit, offset),
+    )
+    .await
+    .map_err(message)
 }
 
 #[tauri::command]
@@ -172,7 +202,7 @@ pub async fn create_box_maintenance(
     input.next_maintenance_at = next;
 
     let mut tx = pool
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(repository::AppError::from)
         .map_err(message)?;
@@ -193,10 +223,16 @@ pub async fn create_box_maintenance(
 pub async fn list_box_maintenance(
     pool: State<'_, SqlitePool>,
     box_id: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<BoxMaintenance>, String> {
-    maintenance::list_by_box(&pool, &box_id)
-        .await
-        .map_err(message)
+    maintenance::list_by_box(
+        &pool,
+        &box_id,
+        repository::Page::from_options(limit, offset),
+    )
+    .await
+    .map_err(message)
 }
 
 #[tauri::command]
@@ -211,8 +247,14 @@ pub async fn create_colony(
 }
 
 #[tauri::command]
-pub async fn list_colonies(pool: State<'_, SqlitePool>) -> Result<Vec<Colony>, String> {
-    repository::list_colonies(&pool).await.map_err(message)
+pub async fn list_colonies(
+    pool: State<'_, SqlitePool>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<Vec<Colony>, String> {
+    repository::list_colonies(&pool, repository::Page::from_options(limit, offset))
+        .await
+        .map_err(message)
 }
 
 #[tauri::command]
@@ -261,10 +303,16 @@ pub async fn change_colony_lifecycle(
 pub async fn list_colony_lifecycle(
     pool: State<'_, SqlitePool>,
     colony_id: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<ColonyLifecycleRecord>, String> {
-    lifecycle::list_by_colony(&pool, &colony_id)
-        .await
-        .map_err(message)
+    lifecycle::list_by_colony(
+        &pool,
+        &colony_id,
+        repository::Page::from_options(limit, offset),
+    )
+    .await
+    .map_err(message)
 }
 
 #[tauri::command]
@@ -290,7 +338,7 @@ pub async fn create_inspection(
     input.next_inspection_at = next;
 
     let mut tx = pool
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(repository::AppError::from)
         .map_err(message)?;
@@ -311,10 +359,16 @@ pub async fn create_inspection(
 pub async fn list_colony_inspections(
     pool: State<'_, SqlitePool>,
     colony_id: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<Inspection>, String> {
-    inspections::list_by_colony(&pool, &colony_id)
-        .await
-        .map_err(message)
+    inspections::list_by_colony(
+        &pool,
+        &colony_id,
+        repository::Page::from_options(limit, offset),
+    )
+    .await
+    .map_err(message)
 }
 
 #[tauri::command]
@@ -327,7 +381,7 @@ pub async fn import_inspection_photo(
     let data_dir = app
         .path()
         .app_data_dir()
-        .map_err(|error| error.to_string())?;
+        .map_err(|_| "Não foi possível localizar o diretório de dados do aplicativo.".to_owned())?;
     media::import_photo(&pool, &data_dir, input)
         .await
         .map_err(message)
@@ -337,20 +391,32 @@ pub async fn import_inspection_photo(
 pub async fn list_inspection_photos(
     pool: State<'_, SqlitePool>,
     inspection_id: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<InspectionPhoto>, String> {
-    media::list_by_inspection(&pool, &inspection_id)
-        .await
-        .map_err(message)
+    media::list_by_inspection(
+        &pool,
+        &inspection_id,
+        repository::Page::from_options(limit, offset),
+    )
+    .await
+    .map_err(message)
 }
 
 #[tauri::command]
 pub async fn list_colony_photos(
     pool: State<'_, SqlitePool>,
     colony_id: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<InspectionPhoto>, String> {
-    media::list_by_colony(&pool, &colony_id)
-        .await
-        .map_err(message)
+    media::list_by_colony(
+        &pool,
+        &colony_id,
+        repository::Page::from_options(limit, offset),
+    )
+    .await
+    .map_err(message)
 }
 
 #[tauri::command]
@@ -362,7 +428,7 @@ pub async fn delete_inspection_photo(
     let data_dir = app
         .path()
         .app_data_dir()
-        .map_err(|error| error.to_string())?;
+        .map_err(|_| "Não foi possível localizar o diretório de dados do aplicativo.".to_owned())?;
     media::delete_photo(&pool, &data_dir, &photo_id)
         .await
         .map_err(message)
@@ -385,10 +451,16 @@ pub async fn create_colony_event(
 pub async fn list_colony_events(
     pool: State<'_, SqlitePool>,
     colony_id: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<ColonyEvent>, String> {
-    history::list_events_by_colony(&pool, &colony_id)
-        .await
-        .map_err(message)
+    history::list_events_by_colony(
+        &pool,
+        &colony_id,
+        repository::Page::from_options(limit, offset),
+    )
+    .await
+    .map_err(message)
 }
 
 #[tauri::command]
@@ -418,10 +490,16 @@ pub async fn create_colony_division(
 pub async fn list_colony_divisions(
     pool: State<'_, SqlitePool>,
     colony_id: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<ColonyDivision>, String> {
-    divisions::list_by_colony(&pool, &colony_id)
-        .await
-        .map_err(message)
+    divisions::list_by_colony(
+        &pool,
+        &colony_id,
+        repository::Page::from_options(limit, offset),
+    )
+    .await
+    .map_err(message)
 }
 
 #[tauri::command]
@@ -457,7 +535,7 @@ pub async fn create_feeding(
     input.next_feeding_at = next;
 
     let mut tx = pool
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(repository::AppError::from)
         .map_err(message)?;
@@ -476,10 +554,16 @@ pub async fn create_feeding(
 pub async fn list_colony_feedings(
     pool: State<'_, SqlitePool>,
     colony_id: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<Feeding>, String> {
-    feeding::list_by_colony(&pool, &colony_id)
-        .await
-        .map_err(message)
+    feeding::list_by_colony(
+        &pool,
+        &colony_id,
+        repository::Page::from_options(limit, offset),
+    )
+    .await
+    .map_err(message)
 }
 
 #[tauri::command]
@@ -501,10 +585,16 @@ pub async fn create_production_record(
 pub async fn list_colony_production(
     pool: State<'_, SqlitePool>,
     colony_id: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<ProductionRecord>, String> {
-    production::list_by_colony(&pool, &colony_id)
-        .await
-        .map_err(message)
+    production::list_by_colony(
+        &pool,
+        &colony_id,
+        repository::Page::from_options(limit, offset),
+    )
+    .await
+    .map_err(message)
 }
 
 #[tauri::command]
@@ -535,10 +625,16 @@ pub async fn create_colony_movement(
 pub async fn list_colony_movements(
     pool: State<'_, SqlitePool>,
     colony_id: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<ColonyMovement>, String> {
-    movements::list_by_colony(&pool, &colony_id)
-        .await
-        .map_err(message)
+    movements::list_by_colony(
+        &pool,
+        &colony_id,
+        repository::Page::from_options(limit, offset),
+    )
+    .await
+    .map_err(message)
 }
 
 #[tauri::command]
@@ -560,20 +656,32 @@ pub async fn create_movement_document(
 pub async fn list_movement_documents(
     pool: State<'_, SqlitePool>,
     movement_id: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<MovementDocument>, String> {
-    documents::list_by_movement(&pool, &movement_id)
-        .await
-        .map_err(message)
+    documents::list_by_movement(
+        &pool,
+        &movement_id,
+        repository::Page::from_options(limit, offset),
+    )
+    .await
+    .map_err(message)
 }
 
 #[tauri::command]
 pub async fn list_colony_documents(
     pool: State<'_, SqlitePool>,
     colony_id: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<MovementDocument>, String> {
-    documents::list_by_colony(&pool, &colony_id)
-        .await
-        .map_err(message)
+    documents::list_by_colony(
+        &pool,
+        &colony_id,
+        repository::Page::from_options(limit, offset),
+    )
+    .await
+    .map_err(message)
 }
 
 #[tauri::command]

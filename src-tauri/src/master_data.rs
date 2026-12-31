@@ -62,15 +62,19 @@ fn required(value: &str, field: &str) -> Result<String, AppError> {
     if value.is_empty() {
         return Err(AppError::Validation(format!("{field} é obrigatório.")));
     }
+    crate::repository::ensure_text_limit(value, field)?;
     Ok(value.to_owned())
 }
 
-fn optional(value: &Option<String>) -> Option<String> {
-    value
+fn optional(value: &Option<String>) -> Result<Option<String>, AppError> {
+    let value = value
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
+        .filter(|value| !value.is_empty());
+    if let Some(value) = value {
+        crate::repository::ensure_text_limit(value, "Notas")?;
+    }
+    Ok(value.map(ToOwned::to_owned))
 }
 
 async fn local_now(tx: &mut Transaction<'_, Sqlite>) -> Result<String, AppError> {

@@ -1,22 +1,64 @@
 use sqlx::{
-    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
     SqlitePool,
 };
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 /// Maior versão de schema que esta build sabe abrir. Amarrada ao maior
 /// arquivo de `migrations/` por teste (auditoria, achado 7).
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 17;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 18;
 pub(crate) const MIN_SUPPORTED_SCHEMA_VERSION: i64 = 12;
 
 fn connect_options(database_path: &Path, create_if_missing: bool) -> SqliteConnectOptions {
+    // Achado 5: concorrência explícita, sem depender dos defaults da lib.
+    // filename() recebe o caminho como caminho (não URL), então ?, # e %
+    // no diretório não quebram a abertura (achado 27).
     SqliteConnectOptions::new()
         .filename(database_path)
         .create_if_missing(create_if_missing)
         .foreign_keys(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Full)
+        .busy_timeout(Duration::from_secs(5))
+}
+
+/// Antes da migration 0018 (índices únicos de nome normalizado), duplicata
+/// pré-existente precisa de erro claro e acionável, não de falha genérica
+/// de migration com o app sem abrir (achado 5).
+async fn ensure_no_duplicate_identities(pool: &SqlitePool) -> Result<(), String> {
+    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM meliponaries")
+        .fetch_all(pool)
+        .await
+        .map_err(|_| "Não foi possível conferir os meliponários cadastrados.".to_owned())?;
+    let mut seen = HashSet::new();
+    for name in &names {
+        if !seen.insert(crate::identity::text_key(name)) {
+            return Err(format!(
+                "Existem meliponários duplicados com o nome \"{name}\" (diferença só de caixa/espaços). Renomeie um deles numa versão anterior ou restaure um backup sem a duplicata; nenhum dado foi alterado."
+            ));
+        }
+    }
+    type SpeciesRow = (String, Option<String>, Option<String>);
+    let species: Vec<SpeciesRow> =
+        sqlx::query_as("SELECT common_name, scientific_name, genus FROM species")
+            .fetch_all(pool)
+            .await
+            .map_err(|_| "Não foi possível conferir as espécies cadastradas.".to_owned())?;
+    let mut seen = HashSet::new();
+    for (common, scientific, genus) in &species {
+        let key = crate::identity::species_key(common, scientific.as_deref(), genus.as_deref());
+        if !seen.insert(key) {
+            return Err(format!(
+                "Existem espécies duplicadas com a identidade \"{common}\" (diferença só de caixa/espaços). Corrija o cadastro numa versão anterior ou restaure um backup sem a duplicata; nenhum dado foi alterado."
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Versões de migration aplicadas com sucesso, em ordem. Erro se houver
@@ -104,7 +146,10 @@ async fn snapshot_before_migration(
     if snapshot.exists() {
         return Err("Já existe uma cópia pré-migration com este nome.".to_owned());
     }
-    let snapshot_string = snapshot.to_string_lossy().into_owned();
+    let snapshot_string = snapshot
+        .to_str()
+        .ok_or_else(|| "O caminho do banco contém caracteres não suportados.".to_owned())?
+        .to_owned();
     sqlx::query("VACUUM INTO ?")
         .bind(snapshot_string)
         .execute(pool)
@@ -118,7 +163,8 @@ async fn snapshot_before_migration(
 pub async fn initialize(database_path: &Path) -> Result<SqlitePool, String> {
     let existed = database_path.is_file();
     let pool = SqlitePoolOptions::new()
-        .max_connections(5)
+        .max_connections(4)
+        .min_connections(1)
         .connect_with(connect_options(database_path, true))
         .await
         .map_err(|_| "Não foi possível abrir o banco de dados.".to_owned())?;
@@ -133,6 +179,9 @@ pub async fn initialize(database_path: &Path) -> Result<SqlitePool, String> {
                     ));
                 }
                 if version < CURRENT_SCHEMA_VERSION {
+                    if (2..18).contains(&version) {
+                        ensure_no_duplicate_identities(&pool).await?;
+                    }
                     snapshot_before_migration(&pool, database_path, version).await?;
                 }
             }
@@ -207,10 +256,16 @@ mod tests {
         let pool = initialize(&path).await.unwrap();
         // Simula um banco no schema anterior: desfaz o registro e o efeito
         // da última migration para o migrator real ter o que aplicar.
-        sqlx::query("DROP TABLE managed_attachments")
-            .execute(&pool)
-            .await
-            .unwrap();
+        for statement in [
+            "DROP INDEX ux_meliponaries_name_key",
+            "DROP INDEX ux_species_identity_key",
+            "DROP TRIGGER trg_local_clock_colonies",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
         sqlx::query("DELETE FROM _sqlx_migrations WHERE version = ?")
             .bind(CURRENT_SCHEMA_VERSION)
             .execute(&pool)
@@ -242,7 +297,7 @@ mod tests {
         let pool = initialize(&path).await.unwrap();
         sqlx::query(
             "INSERT INTO _sqlx_migrations(version, description, installed_on, success, checksum, execution_time) \
-             VALUES(?, 'future', CURRENT_TIMESTAMP, 1, X'00', 0)",
+             VALUES(?, 'future', datetime('now','localtime'), 1, X'00', 0)",
         )
         .bind(CURRENT_SCHEMA_VERSION + 1)
         .execute(&pool)
@@ -261,6 +316,101 @@ mod tests {
             error.contains("versão mais nova"),
             "erro inesperado: {error}"
         );
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn initialize_uses_wal_and_busy_timeout() {
+        let path = temp_db("pragmas");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let pool = initialize(&path).await.unwrap();
+        let journal: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(journal.to_lowercase(), "wal");
+        let busy: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(busy, 5000);
+        pool.close().await;
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn initialize_opens_path_with_url_reserved_characters() {
+        // Achado 27: ?, # e % no caminho não podem virar URL sqlite.
+        let dir = std::env::temp_dir().join(format!(
+            "meliponariomanager-reservado ?#%-{}",
+            Uuid::new_v4()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("meliponario.db");
+        let pool = initialize(&path).await.unwrap();
+        assert_eq!(schema_version(&pool).await.unwrap(), CURRENT_SCHEMA_VERSION);
+        pool.close().await;
+        assert!(path.is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn unique_name_index_rejects_normalized_duplicate() {
+        let path = temp_db("unique-name");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let pool = initialize(&path).await.unwrap();
+        sqlx::query("INSERT INTO meliponaries(id, name) VALUES('a', 'Principal')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let duplicate =
+            sqlx::query("INSERT INTO meliponaries(id, name) VALUES('b', ' principal ')")
+                .execute(&pool)
+                .await;
+        assert!(duplicate.is_err(), "índice único normalizado deve barrar");
+        pool.close().await;
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn initialize_refuses_preexisting_duplicates_with_clear_error() {
+        let path = temp_db("duplicate-legacy");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let pool = initialize(&path).await.unwrap();
+        // Simula banco pré-0018 com duplicata legada.
+        for statement in [
+            "DROP INDEX ux_meliponaries_name_key",
+            "DROP INDEX ux_species_identity_key",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        sqlx::query("INSERT INTO meliponaries(id, name) VALUES('a', 'Principal')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO meliponaries(id, name) VALUES('b', 'PRINCIPAL')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version = ?")
+            .bind(CURRENT_SCHEMA_VERSION)
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+
+        let error = match initialize(&path).await {
+            Ok(pool) => {
+                pool.close().await;
+                panic!("duplicata pré-existente deveria ser recusada");
+            }
+            Err(error) => error,
+        };
+        assert!(error.contains("duplicados"), "erro inesperado: {error}");
+        assert!(error.contains("nenhum dado foi alterado"), "{error}");
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

@@ -80,15 +80,19 @@ fn required(value: &str, field: &str) -> Result<String, AppError> {
     if value.is_empty() {
         return Err(AppError::Validation(format!("{field} é obrigatório.")));
     }
+    crate::repository::ensure_text_limit(value, field)?;
     Ok(value.to_owned())
 }
 
-fn optional(value: &Option<String>) -> Option<String> {
-    value
+fn optional(value: &Option<String>) -> Result<Option<String>, AppError> {
+    let value = value
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
+        .filter(|value| !value.is_empty());
+    if let Some(value) = value {
+        crate::repository::ensure_text_limit(value, "Notas")?;
+    }
+    Ok(value.map(ToOwned::to_owned))
 }
 
 fn document_type(value: &str) -> Result<String, AppError> {
@@ -100,15 +104,6 @@ fn document_type(value: &str) -> Result<String, AppError> {
             "Tipo de documento inválido.".to_owned(),
         ))
     }
-}
-
-async fn movement_exists(pool: &SqlitePool, movement_id: &str) -> Result<bool, AppError> {
-    Ok(
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM colony_movements WHERE id = ?)")
-            .bind(movement_id)
-            .fetch_one(pool)
-            .await?,
-    )
 }
 
 async fn colony_exists(pool: &SqlitePool, colony_id: &str) -> Result<bool, AppError> {
@@ -155,16 +150,23 @@ pub async fn create(
     let movement_id = required(&input.movement_id, "Movimentação")?;
     let document_type = document_type(&input.document_type)?;
     let reference_number = required(&input.reference_number, "Referência do documento")?;
-    let source_system = optional(&input.source_system);
-    let issuer = optional(&input.issuer);
-    let issued_at = optional(&input.issued_at);
-    let valid_until = optional(&input.valid_until);
-    let file_path = optional(&input.file_path);
-    let notes = optional(&input.notes);
+    let source_system = optional(&input.source_system)?;
+    let issuer = optional(&input.issuer)?;
+    let issued_at = optional(&input.issued_at)?;
+    let valid_until = optional(&input.valid_until)?;
+    let file_path = optional(&input.file_path)?;
+    let notes = optional(&input.notes)?;
 
-    if !movement_exists(pool, &movement_id).await? {
-        return Err(AppError::NotFound(
-            "Movimentação não encontrada.".to_owned(),
+    let movement_state: Option<(Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT voided_at, reversed_at FROM colony_movements WHERE id = ?")
+            .bind(&movement_id)
+            .fetch_optional(pool)
+            .await?;
+    let (voided_at, reversed_at) = movement_state
+        .ok_or_else(|| AppError::NotFound("Movimentação não encontrada.".to_owned()))?;
+    if voided_at.is_some() || reversed_at.is_some() {
+        return Err(AppError::Validation(
+            "Movimentação anulada ou revertida não pode receber documento.".to_owned(),
         ));
     }
 
@@ -183,6 +185,7 @@ pub async fn create(
             WHERE movement_id = ?
               AND document_type = ?
               AND reference_number = ?
+              AND voided_at IS NULL
          )",
     )
     .bind(&movement_id)
@@ -231,11 +234,19 @@ pub async fn create(
 pub async fn list_by_movement(
     pool: &SqlitePool,
     movement_id: &str,
+    page: crate::repository::Page,
 ) -> Result<Vec<MovementDocument>, AppError> {
     let movement_id = required(movement_id, "Movimentação")?;
-    if !movement_exists(pool, &movement_id).await? {
-        return Err(AppError::NotFound(
-            "Movimentação não encontrada.".to_owned(),
+    let movement_state: Option<(Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT voided_at, reversed_at FROM colony_movements WHERE id = ?")
+            .bind(&movement_id)
+            .fetch_optional(pool)
+            .await?;
+    let (voided_at, reversed_at) = movement_state
+        .ok_or_else(|| AppError::NotFound("Movimentação não encontrada.".to_owned()))?;
+    if voided_at.is_some() || reversed_at.is_some() {
+        return Err(AppError::Validation(
+            "Movimentação anulada ou revertida não pode receber documento.".to_owned(),
         ));
     }
 
@@ -260,9 +271,11 @@ pub async fn list_by_movement(
          JOIN colony_movements m ON m.id = d.movement_id
          JOIN colonies c ON c.id = m.colony_id
          WHERE d.movement_id = ?
-         ORDER BY COALESCE(d.issued_at, d.created_at) DESC, d.created_at DESC, d.id DESC",
+         ORDER BY COALESCE(d.issued_at, d.created_at) DESC, d.created_at DESC, d.id DESC LIMIT ? OFFSET ?",
     )
     .bind(movement_id)
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }
@@ -270,6 +283,7 @@ pub async fn list_by_movement(
 pub async fn list_by_colony(
     pool: &SqlitePool,
     colony_id: &str,
+    page: crate::repository::Page,
 ) -> Result<Vec<MovementDocument>, AppError> {
     let colony_id = required(colony_id, "Colônia")?;
     if !colony_exists(pool, &colony_id).await? {
@@ -297,9 +311,11 @@ pub async fn list_by_colony(
          JOIN colony_movements m ON m.id = d.movement_id
          JOIN colonies c ON c.id = m.colony_id
          WHERE m.colony_id = ?
-         ORDER BY m.moved_at DESC, COALESCE(d.issued_at, d.created_at) DESC, d.id DESC",
+         ORDER BY m.moved_at DESC, COALESCE(d.issued_at, d.created_at) DESC, d.id DESC LIMIT ? OFFSET ?",
     )
     .bind(colony_id)
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }
@@ -340,7 +356,8 @@ pub async fn traceability(
     .await?
     .ok_or_else(|| AppError::NotFound("Movimentação não encontrada.".to_owned()))?;
 
-    let documents = list_by_movement(pool, &movement_id).await?;
+    let documents =
+        list_by_movement(pool, &movement_id, crate::repository::Page::default()).await?;
     Ok(MovementTraceability {
         movement,
         documents,
@@ -568,9 +585,58 @@ mod tests {
                 .unwrap();
         assert!(legacy_column.is_none());
 
-        let documents = list_by_movement(&pool, &movement_id).await.unwrap();
+        let documents = list_by_movement(&pool, &movement_id, crate::repository::Page::default())
+            .await
+            .unwrap();
         assert_eq!(documents.len(), 1);
         assert_eq!(documents[0].document_type, "other");
         assert_eq!(documents[0].reference_number, "REF-LEGADO-42");
+    }
+
+    fn document_input(movement_id: &str) -> CreateMovementDocument {
+        CreateMovementDocument {
+            movement_id: movement_id.to_owned(),
+            document_type: "gta".into(),
+            reference_number: "GTA-2026-001".into(),
+            source_system: None,
+            issuer: None,
+            issued_at: None,
+            valid_until: None,
+            file_path: None,
+            notes: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn document_on_voided_movement_is_refused() {
+        let pool = test_pool().await;
+        let (movement_id, _) = seed_movement(&pool, None).await;
+        sqlx::query(
+            "UPDATE colony_movements SET voided_at = datetime('now','localtime') WHERE id = ?",
+        )
+        .bind(&movement_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let error = create(&pool, document_input(&movement_id))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("anulada"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn voided_document_reference_can_be_registered_again() {
+        // Achado 11: unique ignora documento anulado (migration 0018).
+        let pool = test_pool().await;
+        let (movement_id, _) = seed_movement(&pool, None).await;
+        let first = create(&pool, document_input(&movement_id)).await.unwrap();
+        sqlx::query(
+            "UPDATE movement_documents SET voided_at = datetime('now','localtime') WHERE id = ?",
+        )
+        .bind(&first.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        create(&pool, document_input(&movement_id)).await.unwrap();
     }
 }

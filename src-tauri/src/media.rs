@@ -35,19 +35,25 @@ fn required(value: &str, field: &str) -> Result<String, AppError> {
     if value.is_empty() {
         return Err(AppError::Validation(format!("{field} é obrigatório.")));
     }
+    crate::repository::ensure_text_limit(value, field)?;
     Ok(value.to_owned())
 }
 
-fn optional(value: &Option<String>) -> Option<String> {
-    value
+fn optional(value: &Option<String>) -> Result<Option<String>, AppError> {
+    let value = value
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
+        .filter(|value| !value.is_empty());
+    if let Some(value) = value {
+        crate::repository::ensure_text_limit(value, "Notas")?;
+    }
+    Ok(value.map(ToOwned::to_owned))
 }
 
 fn storage_error(context: &str, error: std::io::Error) -> AppError {
-    AppError::Validation(format!("{context}: {error}"))
+    // Achado 33: detalhe do SO só no stderr; frontend recebe mensagem fixa.
+    eprintln!("{context}: {error}");
+    AppError::Validation(format!("{context}."))
 }
 
 fn image_format(path: &Path) -> Result<(&'static str, &'static str), AppError> {
@@ -135,13 +141,18 @@ pub async fn import_photo(
     let inspection_id = required(&input.inspection_id, "Inspeção")?;
     let source_path = PathBuf::from(required(&input.source_path, "Arquivo de origem")?);
 
-    let inspection: Option<(String, String)> =
-        sqlx::query_as("SELECT colony_id, inspected_at FROM inspections WHERE id = ?")
+    let inspection: Option<(String, String, Option<String>)> =
+        sqlx::query_as("SELECT colony_id, inspected_at, voided_at FROM inspections WHERE id = ?")
             .bind(&inspection_id)
             .fetch_optional(pool)
             .await?;
-    let (_, inspected_at) =
+    let (_, inspected_at, voided_at) =
         inspection.ok_or_else(|| AppError::NotFound("Inspeção não encontrada.".to_owned()))?;
+    if voided_at.is_some() {
+        return Err(AppError::Validation(
+            "Inspeção anulada não pode receber foto.".to_owned(),
+        ));
+    }
 
     let metadata = fs::metadata(&source_path)
         .await
@@ -161,8 +172,8 @@ pub async fn import_photo(
     let byte_size = i64::try_from(metadata.len()).map_err(|_| {
         AppError::Validation("O arquivo é grande demais para ser registrado.".to_owned())
     })?;
-    let captured_at = optional(&input.captured_at).unwrap_or(inspected_at);
-    let notes = optional(&input.notes);
+    let captured_at = optional(&input.captured_at)?.unwrap_or(inspected_at);
+    let notes = optional(&input.notes)?;
     let id = Uuid::new_v4().to_string();
 
     let target_dir = data_dir
@@ -209,6 +220,7 @@ pub async fn import_photo(
 pub async fn list_by_inspection(
     pool: &SqlitePool,
     inspection_id: &str,
+    page: crate::repository::Page,
 ) -> Result<Vec<InspectionPhoto>, AppError> {
     let inspection_id = required(inspection_id, "Inspeção")?;
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM inspections WHERE id = ?)")
@@ -236,9 +248,11 @@ pub async fn list_by_inspection(
          JOIN inspections i ON i.id = p.inspection_id
          JOIN colonies c ON c.id = i.colony_id
          WHERE p.inspection_id = ?
-         ORDER BY p.captured_at DESC, p.created_at DESC",
+         ORDER BY p.captured_at DESC, p.created_at DESC LIMIT ? OFFSET ?",
     )
     .bind(inspection_id)
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }
@@ -246,6 +260,7 @@ pub async fn list_by_inspection(
 pub async fn list_by_colony(
     pool: &SqlitePool,
     colony_id: &str,
+    page: crate::repository::Page,
 ) -> Result<Vec<InspectionPhoto>, AppError> {
     let colony_id = required(colony_id, "Colônia")?;
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM colonies WHERE id = ?)")
@@ -273,9 +288,11 @@ pub async fn list_by_colony(
          JOIN inspections i ON i.id = p.inspection_id
          JOIN colonies c ON c.id = i.colony_id
          WHERE i.colony_id = ?
-         ORDER BY p.captured_at DESC, p.created_at DESC",
+         ORDER BY p.captured_at DESC, p.created_at DESC LIMIT ? OFFSET ?",
     )
     .bind(colony_id)
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }
@@ -298,7 +315,7 @@ pub async fn delete_photo(
         relative_path.ok_or_else(|| AppError::NotFound("Foto não encontrada.".to_owned()))?;
     let file_path = absolute_media_path(data_dir, &relative_path)?;
 
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let tombstone = file_path.with_file_name(format!(".deleting-{}", Uuid::new_v4()));
     let moved_to_tombstone = match fs::metadata(&file_path).await {
         Ok(metadata) if metadata.is_file() => {
@@ -469,7 +486,9 @@ mod tests {
         assert_eq!(photo.captured_at, "2026-04-10 09:30:00");
         assert!(data_dir.join(&photo.relative_path).is_file());
 
-        let by_colony = list_by_colony(&pool, &photo.colony_id).await.unwrap();
+        let by_colony = list_by_colony(&pool, &photo.colony_id, crate::repository::Page::default())
+            .await
+            .unwrap();
         assert_eq!(by_colony.len(), 1);
 
         let _ = fs::remove_dir_all(root).await;
@@ -557,5 +576,46 @@ mod tests {
         assert!(!managed_path.exists());
         assert_eq!(count(&pool).await.unwrap(), 0);
         let _ = fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn photo_on_voided_inspection_is_refused() {
+        let pool = test_pool().await;
+        let (_colony_id, inspection_id) = seed_inspection(&pool).await;
+        sqlx::query("UPDATE inspections SET voided_at = datetime('now','localtime') WHERE id = ?")
+            .bind(&inspection_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let root = temp_root();
+        let error = import_photo(
+            &pool,
+            &root,
+            ImportInspectionPhoto {
+                inspection_id,
+                source_path: root.join("foto.jpg").to_string_lossy().into_owned(),
+                captured_at: None,
+                notes: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("anulada"), "{error}");
+    }
+
+    #[test]
+    fn storage_error_masks_os_detail() {
+        // Achado 33: caminho/errno do SO não vazam ao frontend.
+        let error = storage_error(
+            "Não foi possível copiar a foto",
+            std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "/home/usuario/segredo.jpg: Permission denied (os error 13)",
+            ),
+        );
+        let message = error.to_string();
+        assert_eq!(message, "Não foi possível copiar a foto.");
+        assert!(!message.contains("segredo"));
+        assert!(!message.contains("os error"));
     }
 }

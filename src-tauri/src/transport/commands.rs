@@ -15,8 +15,16 @@ pub async fn complete_transport(
 pub async fn list_transport_returns(
     pool: State<'_, SqlitePool>,
     colony_id: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<TransportReturn>, String> {
-    list_by_colony(&pool, &colony_id).await.map_err(message)
+    list_by_colony(
+        &pool,
+        &colony_id,
+        crate::repository::Page::from_options(limit, offset),
+    )
+    .await
+    .map_err(message)
 }
 
 pub async fn reopen_transport(

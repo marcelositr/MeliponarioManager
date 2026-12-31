@@ -1,4 +1,4 @@
-use crate::{agenda, history::TimelineEntry, repository::AppError};
+use crate::{agenda, history::TimelineEntry, repository::AppError, time};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
 use uuid::Uuid;
@@ -20,6 +20,8 @@ pub struct ColonyLifecycleRecord {
     pub new_status: String,
     pub reason: Option<String>,
     pub notes: Option<String>,
+    pub reversed_at: Option<String>,
+    pub reversal_reason: Option<String>,
     pub created_at: String,
 }
 
@@ -46,15 +48,19 @@ fn required(value: &str, field: &str) -> Result<String, AppError> {
     if value.is_empty() {
         return Err(AppError::Validation(format!("{field} é obrigatório.")));
     }
+    crate::repository::ensure_text_limit(value, field)?;
     Ok(value.to_owned())
 }
 
-fn optional(value: &Option<String>) -> Option<String> {
-    value
+fn optional(value: &Option<String>) -> Result<Option<String>, AppError> {
+    let value = value
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
+        .filter(|value| !value.is_empty());
+    if let Some(value) = value {
+        crate::repository::ensure_text_limit(value, "Notas")?;
+    }
+    Ok(value.map(ToOwned::to_owned))
 }
 
 fn validate_action(value: &str) -> Result<String, AppError> {
@@ -82,6 +88,8 @@ async fn get(pool: &SqlitePool, id: &str) -> Result<ColonyLifecycleRecord, AppEr
             r.new_status,
             r.reason,
             r.notes,
+            r.reversed_at,
+            r.reversal_reason,
             r.created_at
          FROM colony_lifecycle_records r
          JOIN colonies c ON c.id = r.colony_id
@@ -99,19 +107,13 @@ pub async fn change(
 ) -> Result<ColonyLifecycleRecord, AppError> {
     let colony_id = required(&input.colony_id, "Colônia")?;
     let action = validate_action(&input.action)?;
-    let reason = optional(&input.reason);
-    let notes = optional(&input.notes);
+    let reason = optional(&input.reason)?;
+    let notes = optional(&input.notes)?;
 
-    let occurred_at = match optional(&input.occurred_at) {
-        Some(value) => value,
-        None => {
-            sqlx::query_scalar::<_, String>("SELECT CURRENT_TIMESTAMP")
-                .fetch_one(pool)
-                .await?
-        }
-    };
+    let occurred_at = time::normalize_or_now(pool, &input.occurred_at, false).await?;
+    time::ensure_not_future(pool, &occurred_at, "Transição do ciclo de vida").await?;
 
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
     let colony: Option<(String, String)> =
         sqlx::query_as("SELECT code, status FROM colonies WHERE id = ?")
@@ -122,7 +124,7 @@ pub async fn change(
         colony.ok_or_else(|| AppError::NotFound("Colônia não encontrada.".to_owned()))?;
 
     let last_transition: Option<String> = sqlx::query_scalar(
-        "SELECT MAX(occurred_at) FROM colony_lifecycle_records WHERE colony_id = ?",
+        "SELECT MAX(occurred_at) FROM colony_lifecycle_records WHERE colony_id = ? AND reversed_at IS NULL",
     )
     .bind(&colony_id)
     .fetch_one(&mut *tx)
@@ -206,7 +208,7 @@ pub async fn change(
 
     sqlx::query(
         "UPDATE colonies
-         SET status = ?, updated_at = CURRENT_TIMESTAMP
+         SET status = ?, updated_at = datetime('now','localtime')
          WHERE id = ?",
     )
     .bind(new_status)
@@ -242,6 +244,7 @@ pub async fn change(
 pub async fn list_by_colony(
     pool: &SqlitePool,
     colony_id: &str,
+    page: crate::repository::Page,
 ) -> Result<Vec<ColonyLifecycleRecord>, AppError> {
     let colony_id = required(colony_id, "Colônia")?;
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM colonies WHERE id = ?)")
@@ -265,14 +268,18 @@ pub async fn list_by_colony(
             r.new_status,
             r.reason,
             r.notes,
+            r.reversed_at,
+            r.reversal_reason,
             r.created_at
          FROM colony_lifecycle_records r
          JOIN colonies c ON c.id = r.colony_id
          LEFT JOIN boxes b ON b.id = r.box_id
          WHERE r.colony_id = ?
-         ORDER BY r.occurred_at DESC, r.created_at DESC",
+         ORDER BY r.occurred_at DESC, r.created_at DESC LIMIT ? OFFSET ?",
     )
     .bind(colony_id)
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }
@@ -723,5 +730,49 @@ mod tests {
             .iter()
             .any(|entry| entry.source_type == "colony_entry"));
         assert!(entries.iter().any(|entry| entry.source_type == "lifecycle"));
+    }
+
+    #[tokio::test]
+    async fn reversed_transition_does_not_block_earlier_new_transition() {
+        // Achado 30: MAX(occurred_at) ignorando revertidas.
+        let pool = test_pool().await;
+        let (colony_id, _) = seed(&pool).await;
+        let record = change(
+            &pool,
+            ChangeColonyLifecycle {
+                colony_id: colony_id.clone(),
+                action: "deactivate".into(),
+                occurred_at: Some("2026-03-01 10:00:00".into()),
+                reason: None,
+                notes: None,
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE colony_lifecycle_records SET reversed_at = datetime('now','localtime'),              reversal_reason = 'Erro de registro' WHERE id = ?",
+        )
+        .bind(&record.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE colonies SET status = 'active' WHERE id = ?")
+            .bind(&colony_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Anterior à transição revertida: legítimo, não pode travar.
+        change(
+            &pool,
+            ChangeColonyLifecycle {
+                colony_id,
+                action: "deactivate".into(),
+                occurred_at: Some("2026-02-01 10:00:00".into()),
+                reason: None,
+                notes: None,
+            },
+        )
+        .await
+        .unwrap();
     }
 }

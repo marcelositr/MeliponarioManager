@@ -30,6 +30,13 @@ Dados principais incluem código, espécie, meliponário, origem, data de instal
 
 A entrada no plantel é derivada do próprio cadastro e da origem registrada. Não existe um segundo lançamento de entrada independente apenas para duplicar o mesmo fato.
 
+Regras de domínio aplicadas no backend (não só na tela):
+
+- fato ocorrido não pode estar no futuro — inspeção, alimentação, produção, manutenção, divisão, movimentação, evento, transição de ciclo de vida, retorno de transporte e correções são recusados sem tolerância; datas futuras legítimas são apenas os campos de planejamento (`next_*`, validade, agenda);
+- a colônia-mãe precisa existir, pertencer ao mesmo meliponário e à mesma espécie da filha e ter entrado no plantel antes dela;
+- todo o sistema usa um único relógio, o horário local, em defaults, fallbacks e comparações;
+- texto curto aceita até 500 caracteres e notas/motivos até 4000; listagens são paginadas (`limit`/`offset` opcionais, padrão de 1000 registros).
+
 #### Situação administrativa e condição observada
 
 O campo histórico `colonies.status` admite `active`, `weak`, `recovering`, `inactive`, `lost` e `transferred`. Para compatibilidade com bancos anteriores, `weak` e `recovering` continuam aceitos, mas são tratados como **administrativamente ativos** quando o sistema precisa decidir se a colônia pode ser manejada.
@@ -214,7 +221,8 @@ Regras principais:
 
 - o documento sempre pertence a uma movimentação existente;
 - a colônia é derivada da movimentação e não informada separadamente;
-- a mesma combinação de movimentação, tipo e referência não é duplicada;
+- a mesma combinação de movimentação, tipo e referência não é duplicada entre documentos ativos — documento anulado não bloqueia o recadastro da mesma referência;
+- movimentação anulada ou revertida não recebe documento novo, e inspeção anulada não recebe foto nova;
 - validade não pode anteceder emissão quando ambas estiverem presentes;
 - o sistema registra a evidência, mas não afirma validade jurídica;
 - arquivos são referenciados por caminho e não armazenados como BLOB no SQLite.

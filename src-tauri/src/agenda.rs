@@ -83,6 +83,8 @@ pub struct TaskQuery {
     pub task_type: Option<String>,
     pub priority: Option<String>,
     pub search: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -110,17 +112,21 @@ pub struct DuplicateTask {
 fn required(value: &str, field: &str) -> Result<String, AppError> {
     let value = value.trim();
     if value.is_empty() {
-        return Err(AppError::Validation(format!("{field} é obrigatório.")));
+        return Err(AppError::Validation("{field} é obrigatório.".to_owned()));
     }
+    crate::repository::ensure_text_limit(value, field)?;
     Ok(value.to_owned())
 }
 
-fn optional(value: &Option<String>) -> Option<String> {
-    value
+fn optional(value: &Option<String>) -> Result<Option<String>, AppError> {
+    let value = value
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
+        .filter(|value| !value.is_empty());
+    if let Some(value) = value {
+        crate::repository::ensure_text_limit(value, "Notas")?;
+    }
+    Ok(value.map(ToOwned::to_owned))
 }
 
 fn valid_task_type(value: &str) -> Result<(), AppError> {
@@ -165,10 +171,8 @@ async fn task_snapshot_tx(tx: &mut Transaction<'_, Sqlite>, id: &str) -> Result<
     .fetch_optional(&mut **tx)
     .await?;
     let raw = raw.ok_or_else(|| AppError::NotFound("Tarefa não encontrada.".to_owned()))?;
-    serde_json::from_str(&raw).map_err(|error| {
-        AppError::Validation(format!(
-            "Não foi possível preparar a auditoria da Agenda: {error}"
-        ))
+    serde_json::from_str(&raw).map_err(|_error| {
+        AppError::Validation("Não foi possível preparar a auditoria da Agenda.".to_owned())
     })
 }
 

@@ -170,17 +170,21 @@ pub struct CorrectOccupancy {
 fn required(value: &str, field: &str) -> Result<String, AppError> {
     let value = value.trim();
     if value.is_empty() {
-        return Err(AppError::Validation(format!("{field} é obrigatório.")));
+        return Err(AppError::Validation("{field} é obrigatório.".to_owned()));
     }
+    crate::repository::ensure_text_limit(value, field)?;
     Ok(value.to_owned())
 }
 
-fn optional(value: &Option<String>) -> Option<String> {
-    value
+fn optional(value: &Option<String>) -> Result<Option<String>, AppError> {
+    let value = value
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
+        .filter(|value| !value.is_empty());
+    if let Some(value) = value {
+        crate::repository::ensure_text_limit(value, "Notas")?;
+    }
+    Ok(value.map(ToOwned::to_owned))
 }
 
 async fn now_tx(tx: &mut Transaction<'_, Sqlite>) -> Result<String, AppError> {
@@ -202,9 +206,8 @@ async fn snapshot_tx(
         .fetch_optional(&mut **tx)
         .await?;
     let raw = raw.ok_or_else(|| AppError::NotFound(not_found.to_owned()))?;
-    serde_json::from_str(&raw).map_err(|error| {
-        AppError::Validation(format!("Não foi possível preparar a auditoria: {error}"))
-    })
+    serde_json::from_str(&raw)
+        .map_err(|_error| AppError::Validation("Não foi possível preparar a auditoria.".to_owned()))
 }
 
 async fn historical_box_for_colony(
@@ -265,7 +268,7 @@ async fn void_fact(
 ) -> Result<(), AppError> {
     let id = required(&input.id, "Registro")?;
     let reason = required(&input.reason, "Motivo da anulação")?;
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let before = snapshot_tx(&mut tx, snapshot_sql, &id, "Registro não encontrado.").await?;
     let (current_void_sql, void_sql) = match table {
         "inspections" => (

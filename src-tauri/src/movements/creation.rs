@@ -57,20 +57,13 @@ async fn historical_box(
 pub async fn create(pool: &SqlitePool, input: CreateMovement) -> Result<ColonyMovement, AppError> {
     let colony_id = required(&input.colony_id, "Colônia")?;
     let movement_type = movement_type(&input.movement_type)?;
-    let to_meliponary_id = optional(&input.to_meliponary_id);
-    let to_box_id = optional(&input.to_box_id);
-    let destination = optional(&input.destination);
-    let document_reference = optional(&input.document_reference);
-    let notes = optional(&input.notes);
+    let to_meliponary_id = optional(&input.to_meliponary_id)?;
+    let to_box_id = optional(&input.to_box_id)?;
+    let destination = optional(&input.destination)?;
+    let document_reference = optional(&input.document_reference)?;
+    let notes = optional(&input.notes)?;
 
-    let moved_at = match optional(&input.moved_at) {
-        Some(value) => value,
-        None => {
-            sqlx::query_scalar::<_, String>("SELECT CURRENT_TIMESTAMP")
-                .fetch_one(pool)
-                .await?
-        }
-    };
+    let moved_at = crate::time::fact_time(pool, &input.moved_at, "Movimentação").await?;
 
     if movement_type == "transport" {
         let colony: Option<(String, String)> =
@@ -117,7 +110,7 @@ pub async fn create(pool: &SqlitePool, input: CreateMovement) -> Result<ColonyMo
         return get(pool, &id).await;
     }
 
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
     let colony: Option<(String, String, String)> =
         sqlx::query_as("SELECT meliponary_id, status, code FROM colonies WHERE id = ?")
@@ -187,7 +180,7 @@ pub async fn create(pool: &SqlitePool, input: CreateMovement) -> Result<ColonyMo
             let code_conflict: bool = sqlx::query_scalar(
                 "SELECT EXISTS(
                     SELECT 1 FROM colonies
-                    WHERE meliponary_id = ? AND code = ? AND id <> ?
+                    WHERE meliponary_id = ? AND code = ? COLLATE NOCASE AND id <> ?
                  )",
             )
             .bind(&target_meliponary_id)
@@ -253,7 +246,7 @@ pub async fn create(pool: &SqlitePool, input: CreateMovement) -> Result<ColonyMo
 
             sqlx::query(
                 "UPDATE colonies
-                 SET meliponary_id = ?, updated_at = CURRENT_TIMESTAMP
+                 SET meliponary_id = ?, updated_at = datetime('now','localtime')
                  WHERE id = ?",
             )
             .bind(&target_meliponary_id)
@@ -322,7 +315,7 @@ pub async fn create(pool: &SqlitePool, input: CreateMovement) -> Result<ColonyMo
 
             sqlx::query(
                 "UPDATE colonies
-                 SET status = 'transferred', updated_at = CURRENT_TIMESTAMP
+                 SET status = 'transferred', updated_at = datetime('now','localtime')
                  WHERE id = ?",
             )
             .bind(&colony_id)

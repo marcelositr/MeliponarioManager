@@ -149,7 +149,7 @@ async fn inspection_correction_and_void_preserve_latest_valid_semantics() {
     )
     .await
     .unwrap();
-    assert!(!alerts::list(&pool)
+    assert!(!alerts::list(&pool, crate::repository::Page::default())
         .await
         .unwrap()
         .iter()
@@ -231,7 +231,7 @@ async fn voided_feeding_does_not_generate_due_alert() {
     )
     .await
     .unwrap();
-    assert!(!alerts::list(&pool)
+    assert!(!alerts::list(&pool, crate::repository::Page::default())
         .await
         .unwrap()
         .iter()

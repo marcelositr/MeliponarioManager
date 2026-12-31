@@ -26,9 +26,9 @@ pub async fn create_meliponary(
     )
     .bind(&id)
     .bind(name)
-    .bind(optional(&input.responsible_name))
-    .bind(optional(&input.location))
-    .bind(optional(&input.notes))
+    .bind(optional(&input.responsible_name)?)
+    .bind(optional(&input.location)?)
+    .bind(optional(&input.notes)?)
     .execute(pool)
     .await?;
 
@@ -41,12 +41,14 @@ pub async fn create_meliponary(
     .await?)
 }
 
-pub async fn list_meliponaries(pool: &SqlitePool) -> Result<Vec<Meliponary>, AppError> {
+pub async fn list_meliponaries(pool: &SqlitePool, page: Page) -> Result<Vec<Meliponary>, AppError> {
     Ok(sqlx::query_as::<_, Meliponary>(
         "SELECT id, name, responsible_name, location, notes, archived_at, archive_reason, created_at
          FROM meliponaries
-         ORDER BY archived_at IS NOT NULL, name COLLATE NOCASE",
+         ORDER BY archived_at IS NOT NULL, name COLLATE NOCASE LIMIT ? OFFSET ?",
     )
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }
@@ -54,8 +56,8 @@ pub async fn list_meliponaries(pool: &SqlitePool) -> Result<Vec<Meliponary>, App
 pub async fn create_species(pool: &SqlitePool, input: CreateSpecies) -> Result<Species, AppError> {
     let id = Uuid::new_v4().to_string();
     let common_name = required(&input.common_name, "Nome popular")?;
-    let scientific_name = optional(&input.scientific_name);
-    let genus = optional(&input.genus);
+    let scientific_name = optional(&input.scientific_name)?;
+    let genus = optional(&input.genus)?;
     crate::identity::ensure_species_identity_available(
         pool,
         &common_name,
@@ -73,7 +75,7 @@ pub async fn create_species(pool: &SqlitePool, input: CreateSpecies) -> Result<S
     .bind(common_name)
     .bind(scientific_name)
     .bind(genus)
-    .bind(optional(&input.notes))
+    .bind(optional(&input.notes)?)
     .execute(pool)
     .await?;
 
@@ -86,12 +88,14 @@ pub async fn create_species(pool: &SqlitePool, input: CreateSpecies) -> Result<S
     .await?)
 }
 
-pub async fn list_species(pool: &SqlitePool) -> Result<Vec<Species>, AppError> {
+pub async fn list_species(pool: &SqlitePool, page: Page) -> Result<Vec<Species>, AppError> {
     Ok(sqlx::query_as::<_, Species>(
         "SELECT id, common_name, scientific_name, genus, notes, archived_at, archive_reason, created_at
          FROM species
-         ORDER BY archived_at IS NOT NULL, common_name COLLATE NOCASE",
+         ORDER BY archived_at IS NOT NULL, common_name COLLATE NOCASE LIMIT ? OFFSET ?",
     )
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }
@@ -124,10 +128,10 @@ pub async fn create_box(pool: &SqlitePool, input: CreateHiveBox) -> Result<HiveB
     .bind(&id)
     .bind(meliponary_id)
     .bind(code)
-    .bind(optional(&input.model))
-    .bind(optional(&input.material))
-    .bind(optional(&input.location_note))
-    .bind(optional(&input.notes))
+    .bind(optional(&input.model)?)
+    .bind(optional(&input.material)?)
+    .bind(optional(&input.location_note)?)
+    .bind(optional(&input.notes)?)
     .execute(pool)
     .await?;
 
@@ -148,15 +152,17 @@ async fn get_box(pool: &SqlitePool, id: &str) -> Result<HiveBox, AppError> {
     .await?)
 }
 
-pub async fn list_boxes(pool: &SqlitePool) -> Result<Vec<HiveBox>, AppError> {
+pub async fn list_boxes(pool: &SqlitePool, page: Page) -> Result<Vec<HiveBox>, AppError> {
     Ok(sqlx::query_as::<_, HiveBox>(
         "SELECT b.id, b.meliponary_id, b.code, b.model, b.material, b.location_note,
                 b.status, b.notes, c.code AS current_colony_code, b.created_at
          FROM boxes b
          LEFT JOIN colony_box_occupancies o ON o.box_id = b.id AND o.ended_at IS NULL
          LEFT JOIN colonies c ON c.id = o.colony_id
-         ORDER BY b.code COLLATE NOCASE",
+         ORDER BY b.code COLLATE NOCASE LIMIT ? OFFSET ?",
     )
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }
@@ -166,7 +172,7 @@ pub async fn create_colony(pool: &SqlitePool, input: CreateColony) -> Result<Col
     let meliponary_id = required(&input.meliponary_id, "Meliponário")?;
     let species_id = required(&input.species_id, "Espécie")?;
     let code = required(&input.code, "Identificação da colônia")?;
-    let origin_type = optional(&input.origin_type).unwrap_or_else(|| "historical".to_owned());
+    let origin_type = optional(&input.origin_type)?.unwrap_or_else(|| "historical".to_owned());
 
     let meliponary_archived: Option<Option<String>> =
         sqlx::query_scalar("SELECT archived_at FROM meliponaries WHERE id = ?")
@@ -199,6 +205,44 @@ pub async fn create_colony(pool: &SqlitePool, input: CreateColony) -> Result<Col
     }
     crate::identity::ensure_colony_code_available(pool, &meliponary_id, &code, None).await?;
 
+    let installed_at = time::normalize_optional(&input.installed_at, true)?;
+    if let Some(installed_at) = installed_at.as_deref() {
+        time::ensure_not_future(pool, installed_at, "Entrada da colônia").await?;
+    }
+    let mother_colony_id = optional(&input.mother_colony_id)?;
+    if let Some(mother_id) = mother_colony_id.as_deref() {
+        // Achado 11: mãe precisa existir, ser da mesma espécie e do mesmo
+        // meliponário, e ter entrado no plantel antes da filha.
+        let mother: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT meliponary_id, species_id, COALESCE(installed_at, created_at)
+             FROM colonies WHERE id = ?",
+        )
+        .bind(mother_id)
+        .fetch_optional(pool)
+        .await?;
+        let (mother_meliponary, mother_species, mother_entry) =
+            mother.ok_or_else(|| AppError::NotFound("Colônia mãe não encontrada.".to_owned()))?;
+        if mother_species != species_id {
+            return Err(AppError::Validation(
+                "A colônia mãe precisa ser da mesma espécie da filha.".to_owned(),
+            ));
+        }
+        if mother_meliponary != meliponary_id {
+            return Err(AppError::Validation(
+                "A colônia mãe precisa estar no mesmo meliponário da filha.".to_owned(),
+            ));
+        }
+        let daughter_entry = match installed_at.as_deref() {
+            Some(value) => value.to_owned(),
+            None => time::local_now(pool).await?,
+        };
+        if mother_entry > daughter_entry {
+            return Err(AppError::Validation(
+                "A colônia mãe entrou no plantel depois da filha; confira as datas.".to_owned(),
+            ));
+        }
+    }
+
     sqlx::query(
         "INSERT INTO colonies (
             id, meliponary_id, species_id, code, origin_type, origin_notes,
@@ -206,14 +250,14 @@ pub async fn create_colony(pool: &SqlitePool, input: CreateColony) -> Result<Col
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
-    .bind(meliponary_id)
-    .bind(species_id)
+    .bind(&meliponary_id)
+    .bind(&species_id)
     .bind(code)
     .bind(origin_type)
-    .bind(optional(&input.origin_notes))
-    .bind(optional(&input.installed_at))
-    .bind(optional(&input.mother_colony_id))
-    .bind(optional(&input.notes))
+    .bind(optional(&input.origin_notes)?)
+    .bind(installed_at)
+    .bind(mother_colony_id)
+    .bind(optional(&input.notes)?)
     .execute(pool)
     .await?;
 
@@ -235,7 +279,7 @@ async fn get_colony(pool: &SqlitePool, id: &str) -> Result<Colony, AppError> {
     .await?)
 }
 
-pub async fn list_colonies(pool: &SqlitePool) -> Result<Vec<Colony>, AppError> {
+pub async fn list_colonies(pool: &SqlitePool, page: Page) -> Result<Vec<Colony>, AppError> {
     Ok(sqlx::query_as::<_, Colony>(
         "SELECT c.id, c.meliponary_id, c.species_id, c.code, c.origin_type,
                 c.origin_notes, c.installed_at, c.status, c.mother_colony_id, c.notes,
@@ -243,8 +287,10 @@ pub async fn list_colonies(pool: &SqlitePool) -> Result<Vec<Colony>, AppError> {
          FROM colonies c
          LEFT JOIN colony_box_occupancies o ON o.colony_id = c.id AND o.ended_at IS NULL
          LEFT JOIN boxes b ON b.id = o.box_id
-         ORDER BY c.code COLLATE NOCASE",
+         ORDER BY c.code COLLATE NOCASE LIMIT ? OFFSET ?",
     )
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }

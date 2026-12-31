@@ -114,12 +114,23 @@ async fn transport_return_completes_and_can_be_reopened_without_erasing_history(
     .await
     .unwrap();
     assert_eq!(returned.movement_id, movement_id);
-    assert_eq!(list_by_colony(&pool, &colony_id).await.unwrap().len(), 1);
+    assert_eq!(
+        list_by_colony(&pool, &colony_id, crate::repository::Page::default())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
 
     reopen(&pool, &movement_id, "Data de retorno lançada por engano")
         .await
         .unwrap();
-    assert!(list_by_colony(&pool, &colony_id).await.unwrap().is_empty());
+    assert!(
+        list_by_colony(&pool, &colony_id, crate::repository::Page::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     let preserved: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM transport_returns WHERE movement_id = ? AND reversed_at IS NOT NULL",

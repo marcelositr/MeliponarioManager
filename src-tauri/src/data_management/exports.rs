@@ -154,10 +154,19 @@ pub async fn export_portable_json(
         assets_embedded: false,
         tables: portable_tables(&pool).await?,
     };
-    let bytes = serde_json::to_vec_pretty(&export)
-        .map_err(|_| "Não foi possível serializar a exportação JSON.".to_owned())?;
-    let path = export_dir.join(format!("estrutura-{created_at}.json"));
-    fs::write(&path, bytes).map_err(|_| "Não foi possível gravar a exportação JSON.".to_owned())?;
+    let path = export_dir.join(format!(
+        "estrutura-{created_at}-{}.json",
+        &Uuid::new_v4().to_string()[..8]
+    ));
+    let write_path = path.clone();
+    blocking(move || {
+        let bytes = serde_json::to_vec_pretty(&export)
+            .map_err(|_| "Não foi possível serializar a exportação JSON.".to_owned())?;
+        fs::write(&write_path, bytes)
+            .map_err(|_| "Não foi possível gravar a exportação JSON.".to_owned())
+    })
+    .await?;
+    prune_old_artifacts(&export_dir, "estrutura-", EXPORT_RETENTION);
     Ok(GeneratedArtifact {
         kind: "json".to_owned(),
         path: path.to_string_lossy().into_owned(),
@@ -254,8 +263,17 @@ Alertas atuais: {}\
         ));
     }
 
-    let path = export_dir.join(format!("relatorio-{created_at}.md"));
-    fs::write(&path, report).map_err(|_| "Não foi possível gravar o relatório.".to_owned())?;
+    let path = export_dir.join(format!(
+        "relatorio-{created_at}-{}.md",
+        &Uuid::new_v4().to_string()[..8]
+    ));
+    let write_path = path.clone();
+    blocking(move || {
+        fs::write(&write_path, report)
+            .map_err(|_| "Não foi possível gravar o relatório.".to_owned())
+    })
+    .await?;
+    prune_old_artifacts(&export_dir, "relatorio-", EXPORT_RETENTION);
     Ok(GeneratedArtifact {
         kind: "report".to_owned(),
         path: path.to_string_lossy().into_owned(),

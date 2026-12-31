@@ -98,14 +98,14 @@ pub async fn create_manual(
     let title = required(&input.title, "Título")?;
     let scheduled_for = time::normalize(&input.scheduled_for, false)?;
     validate_manual_date(pool, &scheduled_for).await?;
-    let priority = optional(&input.priority).unwrap_or_else(|| "normal".to_owned());
+    let priority = optional(&input.priority)?.unwrap_or_else(|| "normal".to_owned());
     valid_priority(&priority)?;
-    let colony_id = optional(&input.colony_id);
-    let box_id = optional(&input.box_id);
+    let colony_id = optional(&input.colony_id)?;
+    let box_id = optional(&input.box_id)?;
     validate_manual_context(pool, &meliponary_id, &colony_id, &box_id, &task_type).await?;
 
     let id = Uuid::new_v4().to_string();
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query(
         "INSERT INTO scheduled_tasks(
            id,meliponary_id,colony_id,box_id,task_type,title,description,scheduled_for,priority
@@ -117,7 +117,7 @@ pub async fn create_manual(
     .bind(&box_id)
     .bind(&task_type)
     .bind(&title)
-    .bind(optional(&input.description))
+    .bind(optional(&input.description)?)
     .bind(&scheduled_for)
     .bind(&priority)
     .execute(&mut *tx)
@@ -144,8 +144,8 @@ pub async fn reschedule(
     let id = required(&input.id, "Tarefa")?;
     let scheduled_for = time::normalize(&input.scheduled_for, false)?;
     validate_manual_date(pool, &scheduled_for).await?;
-    let reason = optional(&input.reason).unwrap_or_else(|| "Reagendamento da Agenda.".to_owned());
-    let mut tx = pool.begin().await?;
+    let reason = optional(&input.reason)?.unwrap_or_else(|| "Reagendamento da Agenda.".to_owned());
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let before = task_snapshot_tx(&mut tx, &id).await?;
     type RescheduleRow = (
         String,
@@ -243,7 +243,7 @@ async fn transition_with_reason(
 ) -> Result<ScheduledTask, AppError> {
     let id = required(&input.id, "Tarefa")?;
     let reason = required(&input.reason, "Motivo")?;
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let before = task_snapshot_tx(&mut tx, &id).await?;
     let status: String = sqlx::query_scalar("SELECT status FROM scheduled_tasks WHERE id=?")
         .bind(&id)
@@ -293,7 +293,7 @@ async fn transition_with_reason(
 
 pub async fn complete_generic(pool: &SqlitePool, id: &str) -> Result<ScheduledTask, AppError> {
     let id = required(id, "Tarefa")?;
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let before = task_snapshot_tx(&mut tx, &id).await?;
     let row: Option<(String, String)> =
         sqlx::query_as("SELECT task_type,status FROM scheduled_tasks WHERE id=?")

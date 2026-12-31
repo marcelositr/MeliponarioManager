@@ -20,13 +20,17 @@ pub struct Alert {
     pub recommended_action: String,
 }
 
-pub async fn list(pool: &SqlitePool) -> Result<Vec<Alert>, AppError> {
-    list_for(pool, None).await
+pub async fn list(
+    pool: &SqlitePool,
+    page: crate::repository::Page,
+) -> Result<Vec<Alert>, AppError> {
+    list_for(pool, None, page).await
 }
 
 pub async fn list_for(
     pool: &SqlitePool,
     meliponary_id: Option<&str>,
+    page: crate::repository::Page,
 ) -> Result<Vec<Alert>, AppError> {
     let now = time::local_now(pool).await?;
     Ok(sqlx::query_as::<_, Alert>(
@@ -107,19 +111,29 @@ pub async fn list_for(
                 alert_type,severity,due_at,title,details,recommended_action
          FROM all_alerts
          ORDER BY CASE severity WHEN 'critical' THEN 0 ELSE 1 END,
-                  COALESCE(due_at,'9999-12-31 23:59:59'),alert_key",
+                  COALESCE(due_at,'9999-12-31 23:59:59'),alert_key LIMIT ? OFFSET ?",
     )
     .bind(&now)
     .bind(meliponary_id)
     .bind(meliponary_id)
     .bind(meliponary_id)
     .bind(meliponary_id)
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }
 
 pub async fn count(pool: &SqlitePool) -> Result<i64, AppError> {
-    Ok(list(pool).await?.len() as i64)
+    Ok(list(
+        pool,
+        crate::repository::Page {
+            limit: 1_000_000,
+            offset: 0,
+        },
+    )
+    .await?
+    .len() as i64)
 }
 
 #[cfg(test)]
@@ -228,7 +242,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(list(&pool)
+        assert!(list(&pool, crate::repository::Page::default())
             .await
             .unwrap()
             .iter()
@@ -236,7 +250,9 @@ mod tests {
         agenda::reconcile_inspection(&pool, &colony_id)
             .await
             .unwrap();
-        let alerts = list(&pool).await.unwrap();
+        let alerts = list(&pool, crate::repository::Page::default())
+            .await
+            .unwrap();
         assert_eq!(
             alerts
                 .iter()
@@ -280,7 +296,7 @@ mod tests {
             .bind(&meliponary_id).bind(&colony_id).bind(&old).bind(&old).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO scheduled_tasks(id,meliponary_id,colony_id,task_type,title,scheduled_for,status,cancelled_at,cancellation_reason) VALUES('t2',?,?,'inspection','Inspecionar',?,'cancelled',?,'Sem necessidade')")
             .bind(&meliponary_id).bind(&colony_id).bind(&old).bind(&old).execute(&pool).await.unwrap();
-        assert!(list(&pool)
+        assert!(list(&pool, crate::repository::Page::default())
             .await
             .unwrap()
             .iter()
@@ -326,7 +342,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(list(&pool)
+        assert!(list(&pool, crate::repository::Page::default())
             .await
             .unwrap()
             .iter()
@@ -340,7 +356,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(list(&pool)
+        assert!(list(&pool, crate::repository::Page::default())
             .await
             .unwrap()
             .iter()
@@ -375,7 +391,9 @@ mod tests {
             .await
             .unwrap();
 
-        let before = list(&pool).await.unwrap();
+        let before = list(&pool, crate::repository::Page::default())
+            .await
+            .unwrap();
         assert!(before.iter().any(|item| item.alert_type == "weak_colony"));
         assert!(before
             .iter()
@@ -391,11 +409,18 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(list(&pool).await.unwrap().is_empty());
-        assert!(list_for(&pool, Some(&meliponary_id))
+        assert!(list(&pool, crate::repository::Page::default())
             .await
             .unwrap()
             .is_empty());
+        assert!(list_for(
+            &pool,
+            Some(&meliponary_id),
+            crate::repository::Page::default()
+        )
+        .await
+        .unwrap()
+        .is_empty());
         let kept_inspections: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM inspections WHERE colony_id=?")
                 .bind(&colony_id)
@@ -419,7 +444,13 @@ mod tests {
         )
         .await
         .unwrap();
-        let after = list_for(&pool, Some(&meliponary_id)).await.unwrap();
+        let after = list_for(
+            &pool,
+            Some(&meliponary_id),
+            crate::repository::Page::default(),
+        )
+        .await
+        .unwrap();
         assert!(after.iter().any(|item| item.alert_type == "weak_colony"));
         assert!(after
             .iter()
@@ -432,9 +463,21 @@ mod tests {
         sqlx::query("INSERT INTO scheduled_tasks(id,meliponary_id,colony_id,task_type,title,scheduled_for) VALUES('t1',?,?,'inspection','Inspecionar','2026-01-01 10:00:00')")
             .bind(&meliponary_id).bind(&colony_id).execute(&pool).await.unwrap();
         assert_eq!(
-            list_for(&pool, Some(&meliponary_id)).await.unwrap().len(),
+            list_for(
+                &pool,
+                Some(&meliponary_id),
+                crate::repository::Page::default()
+            )
+            .await
+            .unwrap()
+            .len(),
             1
         );
-        assert!(list_for(&pool, Some("missing")).await.unwrap().is_empty());
+        assert!(
+            list_for(&pool, Some("missing"), crate::repository::Page::default())
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 }

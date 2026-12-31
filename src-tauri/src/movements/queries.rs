@@ -3,6 +3,7 @@ use super::*;
 pub async fn list_by_colony(
     pool: &SqlitePool,
     colony_id: &str,
+    page: crate::repository::Page,
 ) -> Result<Vec<ColonyMovement>, AppError> {
     let colony_id = required(colony_id, "Colônia")?;
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM colonies WHERE id = ?)")
@@ -39,9 +40,11 @@ pub async fn list_by_colony(
          LEFT JOIN boxes fb ON fb.id = m.from_box_id
          LEFT JOIN boxes tb ON tb.id = m.to_box_id
          WHERE m.colony_id = ?
-         ORDER BY m.moved_at DESC, m.created_at DESC",
+         ORDER BY m.moved_at DESC, m.created_at DESC LIMIT ? OFFSET ?",
     )
     .bind(colony_id)
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }

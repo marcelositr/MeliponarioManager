@@ -21,20 +21,77 @@ pub enum AppError {
     Database(#[from] sqlx::Error),
 }
 
+/// Achado 28: teto de tamanho para texto de entrada. Campo curto
+/// (nome, código, título) até 500 caracteres; texto longo (notas,
+/// motivo, descrição, observações) até 4.000.
+pub(crate) fn text_limit(field: &str) -> usize {
+    let field = field.to_lowercase();
+    if [
+        "nota", "motivo", "descri", "observa", "razão", "razao", "detalhe",
+    ]
+    .iter()
+    .any(|marker| field.contains(marker))
+    {
+        4_000
+    } else {
+        500
+    }
+}
+
+pub(crate) fn ensure_text_limit(value: &str, field: &str) -> Result<(), AppError> {
+    let limit = text_limit(field);
+    if value.chars().count() > limit {
+        return Err(AppError::Validation(format!(
+            "{field} excede o limite de {limit} caracteres."
+        )));
+    }
+    Ok(())
+}
+
+/// Achado 28: paginação das listagens. Default generoso (1.000) para a
+/// UI atual não mudar; comandos aceitam limit/offset opcionais.
+#[derive(Debug, Clone, Copy)]
+pub struct Page {
+    pub limit: i64,
+    pub offset: i64,
+}
+
+impl Default for Page {
+    fn default() -> Self {
+        Self {
+            limit: 1_000,
+            offset: 0,
+        }
+    }
+}
+
+impl Page {
+    pub fn from_options(limit: Option<i64>, offset: Option<i64>) -> Self {
+        Self {
+            limit: limit.unwrap_or(1_000).clamp(1, 5_000),
+            offset: offset.unwrap_or(0).max(0),
+        }
+    }
+}
+
 fn required(value: &str, field: &str) -> Result<String, AppError> {
     let value = value.trim();
     if value.is_empty() {
         return Err(AppError::Validation(format!("{field} é obrigatório.")));
     }
+    ensure_text_limit(value, field)?;
     Ok(value.to_owned())
 }
 
-fn optional(value: &Option<String>) -> Option<String> {
-    value
+fn optional(value: &Option<String>) -> Result<Option<String>, AppError> {
+    let value = value
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
+        .filter(|value| !value.is_empty());
+    if let Some(value) = value {
+        ensure_text_limit(value, "Notas")?;
+    }
+    Ok(value.map(ToOwned::to_owned))
 }
 
 mod entities;

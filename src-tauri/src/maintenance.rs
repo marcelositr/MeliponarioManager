@@ -49,15 +49,19 @@ fn required(value: &str, field: &str) -> Result<String, AppError> {
     if value.is_empty() {
         return Err(AppError::Validation(format!("{field} é obrigatório.")));
     }
+    crate::repository::ensure_text_limit(value, field)?;
     Ok(value.to_owned())
 }
 
-fn optional(value: &Option<String>) -> Option<String> {
-    value
+fn optional(value: &Option<String>) -> Result<Option<String>, AppError> {
+    let value = value
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
+        .filter(|value| !value.is_empty());
+    if let Some(value) = value {
+        crate::repository::ensure_text_limit(value, "Notas")?;
+    }
+    Ok(value.map(ToOwned::to_owned))
 }
 
 fn validate_cost(cost: Option<f64>) -> Result<Option<f64>, AppError> {
@@ -117,16 +121,9 @@ pub(crate) async fn create_tx(
         return Err(AppError::NotFound("Caixa não encontrada.".to_owned()));
     }
 
-    let maintained_at = match optional(&input.maintained_at) {
-        Some(value) => value,
-        None => {
-            sqlx::query_scalar::<_, String>("SELECT CURRENT_TIMESTAMP")
-                .fetch_one(&mut **tx)
-                .await?
-        }
-    };
+    let maintained_at = crate::time::fact_time_tx(tx, &input.maintained_at, "Manutenção").await?;
 
-    let next_maintenance_at = optional(&input.next_maintenance_at);
+    let next_maintenance_at = optional(&input.next_maintenance_at)?;
     if next_maintenance_at
         .as_deref()
         .is_some_and(|next| next < maintained_at.as_str())
@@ -163,8 +160,8 @@ pub(crate) async fn create_tx(
     .bind(colony_id)
     .bind(maintained_at)
     .bind(maintenance_type)
-    .bind(optional(&input.description))
-    .bind(optional(&input.performed_by))
+    .bind(optional(&input.description)?)
+    .bind(optional(&input.performed_by)?)
     .bind(cost)
     .bind(next_maintenance_at)
     .execute(&mut **tx)
@@ -178,13 +175,17 @@ pub async fn create(
     pool: &SqlitePool,
     input: CreateBoxMaintenance,
 ) -> Result<BoxMaintenance, AppError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let record = create_tx(&mut tx, input).await?;
     tx.commit().await?;
     Ok(record)
 }
 
-pub async fn list_by_box(pool: &SqlitePool, box_id: &str) -> Result<Vec<BoxMaintenance>, AppError> {
+pub async fn list_by_box(
+    pool: &SqlitePool,
+    box_id: &str,
+    page: crate::repository::Page,
+) -> Result<Vec<BoxMaintenance>, AppError> {
     let box_id = required(box_id, "Caixa")?;
     if !box_exists(pool, &box_id).await? {
         return Err(AppError::NotFound("Caixa não encontrada.".to_owned()));
@@ -199,9 +200,11 @@ pub async fn list_by_box(pool: &SqlitePool, box_id: &str) -> Result<Vec<BoxMaint
          JOIN boxes b ON b.id = m.box_id
          LEFT JOIN colonies c ON c.id = m.colony_id
          WHERE m.box_id = ?
-         ORDER BY m.maintained_at DESC, m.created_at DESC",
+         ORDER BY m.maintained_at DESC, m.created_at DESC LIMIT ? OFFSET ?",
     )
     .bind(box_id)
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }

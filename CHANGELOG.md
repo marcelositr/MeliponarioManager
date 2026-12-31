@@ -18,6 +18,14 @@ O formato segue os princípios do [Keep a Changelog](https://keepachangelog.com/
 
 ### Fixed
 
+- Backend endurecido (auditoria, Fase 3): pool SQLite explícito (WAL, `busy_timeout` de 5 s, pool pequeno), escritas ler-checar-escrever com `BEGIN IMMEDIATE` e índices únicos sobre nome normalizado de meliponário/espécie (migration 0018; duplicata pré-existente gera erro claro sem alterar dados).
+- Relógio único local: defaults e fallbacks não misturam mais UTC com horário local — manejo no mesmo dia da entrada da colônia não é mais rejeitado como anterior.
+- Domínio: fatos no futuro (inspeção, alimentação, produção, manutenção, divisão, movimentação, evento, ciclo de vida, retorno de transporte e correções) são bloqueados no backend, sem tolerância; colônia-mãe validada por meliponário, espécie e idade; conflito de código na transferência interna é case-insensitive; documento em movimentação anulada e foto em inspeção anulada são recusados; referência de documento anulado pode ser recadastrada.
+- Limites de tamanho de texto (500 caracteres em campo curto, 4000 em notas/motivos) e paginação em todas as listagens (`limit`/`offset` opcionais, padrão generoso de 1000).
+- Exclusão de meliponário/caixa/colônia com apenas tarefas ou anexos vinculados devolve mensagem orientativa (arquivar/aposentar/ciclo de vida) em vez de erro genérico.
+- Agenda: reconciliação em uma única transação, sem reescrever `updated_at` quando nada muda e sem rodar dentro de comandos de leitura.
+- I/O pesado de backup, restauração, exportação, CSV e diagnóstico fora das threads async; retenção interna de backups (5), backups de segurança pré-restauração (3) e exports (10); nomes de export com sufixo único.
+- Erros de sistema operacional sempre mascarados ao frontend; caminho do banco com `?`, `#` ou `%` abre o arquivo certo; entrada de data com UTF-8 multibyte é erro de validação, nunca crash.
 - Restauração crash-safe: conjunto staged publicado por rename com journal de fases retomável, revalidação antes da troca, isolamento de conjunto adulterado e rollback mantido até o banco restaurado abrir e migrar (com recuperação automática do estado anterior se ele não abrir).
 - WAL/SHM movem junto com o banco na troca e o backup de segurança pré-restauração usa `VACUUM INTO`, sem perder transações pendentes.
 - Backup completo como snapshot consistente banco×mídia: trava de mutação de mídia durante a cópia, montagem em diretório temporário, manifest por último com SHA-256 do banco e validação das referências do banco contra o manifest antes de publicar.

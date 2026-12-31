@@ -436,3 +436,108 @@ async fn unused_box_and_colony_can_be_deleted_but_history_blocks_delete() {
     .await
     .is_err());
 }
+
+#[tokio::test]
+async fn delete_with_only_task_or_attachment_gives_orientative_message() {
+    // Achado 29: tarefa/anexo sozinhos não podem virar erro genérico de FK.
+    let pool = pool().await;
+    let mel = repository::create_meliponary(
+        &pool,
+        CreateMeliponary {
+            name: "Principal".into(),
+            responsible_name: None,
+            location: None,
+            notes: None,
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO managed_attachments(id, meliponary_id, original_name, relative_path, byte_size) \
+         VALUES('att-1', ?, 'foto.jpg', 'attachments/att-1.jpg', 10)",
+    )
+    .bind(&mel.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let error = delete_meliponary(
+        &pool,
+        EntityAction {
+            id: mel.id.clone(),
+            reason: "Teste".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("Arquive-o"), "{error}");
+
+    let species = repository::create_species(
+        &pool,
+        CreateSpecies {
+            common_name: "Jataí".into(),
+            scientific_name: Some("Tetragonisca angustula".into()),
+            genus: Some("Tetragonisca".into()),
+            notes: None,
+        },
+    )
+    .await
+    .unwrap();
+    let hive_box = repository::create_box(
+        &pool,
+        CreateHiveBox {
+            meliponary_id: mel.id.clone(),
+            code: "CX-001".into(),
+            model: None,
+            material: None,
+            location_note: None,
+            notes: None,
+        },
+    )
+    .await
+    .unwrap();
+    let colony = repository::create_colony(
+        &pool,
+        CreateColony {
+            meliponary_id: mel.id.clone(),
+            species_id: species.id,
+            code: "JAT-001".into(),
+            origin_type: None,
+            origin_notes: None,
+            installed_at: None,
+            mother_colony_id: None,
+            notes: None,
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO scheduled_tasks(id, meliponary_id, colony_id, box_id, task_type, title, scheduled_for) \
+         VALUES('task-1', ?, ?, ?, 'generic', 'Revisar', '2026-01-10 10:00:00')",
+    )
+    .bind(&mel.id)
+    .bind(&colony.id)
+    .bind(&hive_box.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let error = delete_box(
+        &pool,
+        EntityAction {
+            id: hive_box.id,
+            reason: "Teste".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("Aposente-a"), "{error}");
+    let error = delete_colony(
+        &pool,
+        EntityAction {
+            id: colony.id,
+            reason: "Teste".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("ciclo de vida"), "{error}");
+}

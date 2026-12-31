@@ -69,19 +69,23 @@ fn required(value: &str, field: &str) -> Result<String, AppError> {
     if value.is_empty() {
         return Err(AppError::Validation(format!("{field} é obrigatório.")));
     }
+    crate::repository::ensure_text_limit(value, field)?;
     Ok(value.to_owned())
 }
 
-fn optional(value: &Option<String>) -> Option<String> {
-    value
+fn optional(value: &Option<String>) -> Result<Option<String>, AppError> {
+    let value = value
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
+        .filter(|value| !value.is_empty());
+    if let Some(value) = value {
+        crate::repository::ensure_text_limit(value, "Notas")?;
+    }
+    Ok(value.map(ToOwned::to_owned))
 }
 
 fn inspection_strength(value: &Option<String>) -> Result<String, AppError> {
-    let value = optional(value).unwrap_or_else(|| "unknown".to_owned());
+    let value = optional(value)?.unwrap_or_else(|| "unknown".to_owned());
     match value.as_str() {
         "strong" | "medium" | "weak" | "unknown" => Ok(value),
         _ => Err(AppError::Validation(
@@ -91,7 +95,7 @@ fn inspection_strength(value: &Option<String>) -> Result<String, AppError> {
 }
 
 fn feeding_unit(quantity: Option<f64>, unit: &Option<String>) -> Result<Option<String>, AppError> {
-    let unit = optional(unit);
+    let unit = optional(unit)?;
     match (quantity, unit) {
         (None, None) => Ok(None),
         (Some(value), Some(unit)) if value > 0.0 && value.is_finite() => Ok(Some(unit)),
@@ -129,7 +133,7 @@ pub async fn complete_inspection(
     let colony_id = task.colony_id.clone().ok_or_else(|| {
         AppError::Validation("A tarefa de inspeção não possui colônia.".to_owned())
     })?;
-    let inspected_at = time::normalize_or_now(pool, &input.inspected_at, false).await?;
+    let inspected_at = time::fact_time(pool, &input.inspected_at, "Inspeção").await?;
     let next = time::normalize_optional(&input.next_inspection_at, false)?;
     time::ensure_not_before(
         &next,
@@ -139,7 +143,7 @@ pub async fn complete_inspection(
     operational::ensure_colony_available_at(pool, &colony_id, &inspected_at).await?;
     let strength = inspection_strength(&input.strength)?;
 
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let box_id: Option<String> = sqlx::query_scalar::<_, String>(
         "SELECT box_id FROM colony_box_occupancies
          WHERE colony_id=? AND started_at<=? AND (ended_at IS NULL OR ended_at>=?)
@@ -163,12 +167,12 @@ pub async fn complete_inspection(
     .bind(&inspected_at)
     .bind(strength)
     .bind(input.queen_present)
-    .bind(optional(&input.laying_status))
-    .bind(optional(&input.food_reserves))
-    .bind(optional(&input.brood_status))
-    .bind(optional(&input.pests_notes))
-    .bind(optional(&input.observations))
-    .bind(optional(&input.actions_taken))
+    .bind(optional(&input.laying_status)?)
+    .bind(optional(&input.food_reserves)?)
+    .bind(optional(&input.brood_status)?)
+    .bind(optional(&input.pests_notes)?)
+    .bind(optional(&input.observations)?)
+    .bind(optional(&input.actions_taken)?)
     .bind(next)
     .execute(&mut *tx)
     .await?;
@@ -196,7 +200,7 @@ pub async fn complete_feeding(
     let colony_id = task.colony_id.clone().ok_or_else(|| {
         AppError::Validation("A tarefa de alimentação não possui colônia.".to_owned())
     })?;
-    let fed_at = time::normalize_or_now(pool, &input.fed_at, false).await?;
+    let fed_at = time::fact_time(pool, &input.fed_at, "Alimentação").await?;
     let next = time::normalize_optional(&input.next_feeding_at, false)?;
     time::ensure_not_before(
         &next,
@@ -207,7 +211,7 @@ pub async fn complete_feeding(
     let food_type = required(&input.food_type, "Tipo de alimentação")?;
     let unit = feeding_unit(input.quantity, &input.unit)?;
 
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let box_id: Option<String> = sqlx::query_scalar::<_, String>(
         "SELECT box_id FROM colony_box_occupancies
          WHERE colony_id=? AND started_at<=? AND (ended_at IS NULL OR ended_at>=?)
@@ -231,8 +235,8 @@ pub async fn complete_feeding(
     .bind(food_type)
     .bind(input.quantity)
     .bind(unit)
-    .bind(optional(&input.response_notes))
-    .bind(optional(&input.notes))
+    .bind(optional(&input.response_notes)?)
+    .bind(optional(&input.notes)?)
     .bind(next)
     .execute(&mut *tx)
     .await?;
@@ -259,7 +263,7 @@ pub async fn complete_maintenance(
     let box_id = task.box_id.clone().ok_or_else(|| {
         AppError::Validation("A tarefa de manutenção não possui caixa.".to_owned())
     })?;
-    let maintained_at = time::normalize_or_now(pool, &input.maintained_at, false).await?;
+    let maintained_at = time::fact_time(pool, &input.maintained_at, "Manutenção").await?;
     let next = time::normalize_optional(&input.next_maintenance_at, false)?;
     time::ensure_not_before(
         &next,
@@ -285,7 +289,7 @@ pub async fn complete_maintenance(
         ));
     }
 
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let colony_id: Option<String> = sqlx::query_scalar::<_, String>(
         "SELECT colony_id FROM colony_box_occupancies
          WHERE box_id=? AND started_at<=? AND (ended_at IS NULL OR ended_at>=?)
@@ -307,8 +311,8 @@ pub async fn complete_maintenance(
     .bind(colony_id)
     .bind(&maintained_at)
     .bind(maintenance_type)
-    .bind(optional(&input.description))
-    .bind(optional(&input.performed_by))
+    .bind(optional(&input.description)?)
+    .bind(optional(&input.performed_by)?)
     .bind(cost)
     .bind(next)
     .execute(&mut *tx)

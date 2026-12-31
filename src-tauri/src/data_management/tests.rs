@@ -569,3 +569,30 @@ async fn rollback_restores_previous_state_when_new_database_fails() {
     assert!(!destination.join("restore.journal.json").exists());
     let _ = fs::remove_dir_all(destination);
 }
+
+#[test]
+fn prune_old_artifacts_keeps_newest_and_ignores_other_prefixes() {
+    // Achado 32: retenção de backups/exports internos.
+    let root = temp_root("prune");
+    fs::create_dir_all(&root).unwrap();
+    for index in 0..7 {
+        let dir = root.join(format!("backup-2026-01-0{index}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("meliponario.db"), b"x").unwrap();
+        // mtimes distintos e crescentes com o índice.
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    fs::write(root.join("outro-arquivo.txt"), b"x").unwrap();
+    prune_old_artifacts(&root, "backup-", 5);
+    let remaining: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(remaining.len(), 6, "{remaining:?}");
+    assert!(remaining.iter().any(|name| name == "outro-arquivo.txt"));
+    assert!(!remaining.iter().any(|name| name == "backup-2026-01-00"));
+    assert!(!remaining.iter().any(|name| name == "backup-2026-01-01"));
+    assert!(remaining.iter().any(|name| name == "backup-2026-01-06"));
+    let _ = fs::remove_dir_all(root);
+}

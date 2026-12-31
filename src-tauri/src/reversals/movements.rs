@@ -39,7 +39,7 @@ pub async fn reverse_movement(p: &SqlitePool, input: ReverseRecord) -> Result<()
                 .into(),
         ));
     }
-    let mut tx = p.begin().await?;
+    let mut tx = p.begin_with("BEGIN IMMEDIATE").await?;
     let reversed_at = now(&mut tx).await?;
     let before = json!({"id":id,"colony_id":c,"movement_type":kind,"moved_at":at,"from_meliponary_id":from_m,"to_meliponary_id":to_m,"from_box_id":from_b,"to_box_id":to_b});
     match kind.as_str() {
@@ -79,7 +79,7 @@ pub async fn reverse_movement(p: &SqlitePool, input: ReverseRecord) -> Result<()
                 }
             }
             sqlx::query(
-                "UPDATE colonies SET meliponary_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                "UPDATE colonies SET meliponary_id=?,updated_at=datetime('now','localtime') WHERE id=?",
             )
             .bind(&from_m)
             .bind(&c)
@@ -124,7 +124,7 @@ pub async fn reverse_movement(p: &SqlitePool, input: ReverseRecord) -> Result<()
                     "O estado anterior não permite restauração automática ao plantel.".into(),
                 ));
             }
-            sqlx::query("UPDATE colonies SET status=?,meliponary_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(previous).bind(&from_m).bind(&c).execute(&mut*tx).await?;
+            sqlx::query("UPDATE colonies SET status=?,meliponary_id=?,updated_at=datetime('now','localtime') WHERE id=?").bind(previous).bind(&from_m).bind(&c).execute(&mut*tx).await?;
             restore_box(&mut tx, &c, from_b.as_deref(), &reversed_at, &reason).await?
         }
         _ => {

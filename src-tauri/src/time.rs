@@ -1,10 +1,28 @@
 use crate::repository::AppError;
-use sqlx::SqlitePool;
+use sqlx::{Sqlite, SqlitePool, Transaction};
 
-fn parse_component(value: &str, field: &str) -> Result<u32, AppError> {
-    value.parse::<u32>().map_err(|_| {
-        AppError::Validation(format!("Timestamp inválido: componente {field} inválido."))
-    })
+// Achado 26: nunca fatiar a string por byte sem conferir ASCII antes.
+// UTF-8 multibyte na posição certa causava panic por fronteira de char,
+// e release é panic="abort" (crash via IPC). Aqui só se fatia depois de
+// provar que todos os bytes são ASCII; qualquer outra coisa é erro de
+// validação comum.
+fn ascii_bytes(value: &str) -> Option<&[u8]> {
+    value.is_ascii().then_some(value.as_bytes())
+}
+
+fn parse_component(bytes: &[u8], field: &str) -> Result<u32, AppError> {
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return Err(AppError::Validation(format!(
+            "Timestamp inválido: componente {field} inválido."
+        )));
+    }
+    // Só dígitos ASCII: a conversão para str não pode falhar.
+    std::str::from_utf8(bytes)
+        .unwrap_or_default()
+        .parse::<u32>()
+        .map_err(|_| {
+            AppError::Validation(format!("Timestamp inválido: componente {field} inválido."))
+        })
 }
 
 fn leap_year(year: u32) -> bool {
@@ -12,15 +30,15 @@ fn leap_year(year: u32) -> bool {
 }
 
 fn validate_date(date: &str) -> Result<(), AppError> {
-    if date.len() != 10 || &date[4..5] != "-" || &date[7..8] != "-" {
-        return Err(AppError::Validation(
-            "Data inválida. Use YYYY-MM-DD.".to_owned(),
-        ));
+    let invalid = || AppError::Validation("Data inválida. Use YYYY-MM-DD.".to_owned());
+    let bytes = ascii_bytes(date).ok_or_else(invalid)?;
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return Err(invalid());
     }
 
-    let year = parse_component(&date[0..4], "ano")?;
-    let month = parse_component(&date[5..7], "mês")?;
-    let day = parse_component(&date[8..10], "dia")?;
+    let year = parse_component(&bytes[0..4], "ano")?;
+    let month = parse_component(&bytes[5..7], "mês")?;
+    let day = parse_component(&bytes[8..10], "dia")?;
     if year == 0 || !(1..=12).contains(&month) {
         return Err(AppError::Validation("Data inválida.".to_owned()));
     }
@@ -38,14 +56,14 @@ fn validate_date(date: &str) -> Result<(), AppError> {
 }
 
 fn validate_time(time: &str) -> Result<(), AppError> {
-    if time.len() != 8 || &time[2..3] != ":" || &time[5..6] != ":" {
-        return Err(AppError::Validation(
-            "Horário inválido. Use HH:MM:SS.".to_owned(),
-        ));
+    let invalid = || AppError::Validation("Horário inválido. Use HH:MM:SS.".to_owned());
+    let bytes = ascii_bytes(time).ok_or_else(invalid)?;
+    if bytes.len() != 8 || bytes[2] != b':' || bytes[5] != b':' {
+        return Err(invalid());
     }
-    let hour = parse_component(&time[0..2], "hora")?;
-    let minute = parse_component(&time[3..5], "minuto")?;
-    let second = parse_component(&time[6..8], "segundo")?;
+    let hour = parse_component(&bytes[0..2], "hora")?;
+    let minute = parse_component(&bytes[3..5], "minuto")?;
+    let second = parse_component(&bytes[6..8], "segundo")?;
     if hour > 23 || minute > 59 || second > 59 {
         return Err(AppError::Validation("Horário inválido.".to_owned()));
     }
@@ -57,8 +75,15 @@ pub fn normalize(value: &str, allow_date: bool) -> Result<String, AppError> {
     if value.is_empty() {
         return Err(AppError::Validation("Timestamp vazio.".to_owned()));
     }
+    // A partir daqui o formato é ASCII puro; multibyte é rejeitado sem panic.
+    let bytes = ascii_bytes(value).ok_or_else(|| {
+        AppError::Validation(
+            "Timestamp inválido. Use YYYY-MM-DDTHH:MM, YYYY-MM-DDTHH:MM:SS ou YYYY-MM-DD HH:MM:SS."
+                .to_owned(),
+        )
+    })?;
 
-    if value.len() == 10 {
+    if bytes.len() == 10 {
         if !allow_date {
             return Err(AppError::Validation(
                 "Informe data e horário para este registro.".to_owned(),
@@ -68,11 +93,11 @@ pub fn normalize(value: &str, allow_date: bool) -> Result<String, AppError> {
         return Ok(format!("{value} 00:00:00"));
     }
 
-    let normalized = match value.len() {
-        16 if &value[10..11] == "T" || &value[10..11] == " " => {
+    let normalized = match bytes.len() {
+        16 if bytes[10] == b'T' || bytes[10] == b' ' => {
             format!("{} {}:00", &value[0..10], &value[11..16])
         }
-        19 if &value[10..11] == "T" || &value[10..11] == " " => {
+        19 if bytes[10] == b'T' || bytes[10] == b' ' => {
             format!("{} {}", &value[0..10], &value[11..19])
         }
         _ => {
@@ -130,6 +155,60 @@ pub fn ensure_not_before(
     Ok(())
 }
 
+/// Achado 11 (default aprovado): fato no futuro é bloqueado no backend,
+/// sem tolerância. `value` já normalizado (YYYY-MM-DD HH:MM:SS local).
+pub async fn ensure_not_future(
+    pool: &SqlitePool,
+    value: &str,
+    label: &str,
+) -> Result<(), AppError> {
+    let now = local_now(pool).await?;
+    ensure_not_future_at(value, &now, label)
+}
+
+pub async fn local_now_tx(tx: &mut Transaction<'_, Sqlite>) -> Result<String, AppError> {
+    Ok(
+        sqlx::query_scalar::<_, String>("SELECT datetime('now', 'localtime')")
+            .fetch_one(&mut **tx)
+            .await?,
+    )
+}
+
+/// Normaliza a data do fato (ou usa agora) e bloqueia futuro, dentro da
+/// transação de escrita (achado 11).
+pub async fn fact_time_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    value: &Option<String>,
+    label: &str,
+) -> Result<String, AppError> {
+    let value = match normalize_optional(value, false)? {
+        Some(value) => value,
+        None => local_now_tx(tx).await?,
+    };
+    let now = local_now_tx(tx).await?;
+    ensure_not_future_at(&value, &now, label)?;
+    Ok(value)
+}
+
+pub async fn fact_time(
+    pool: &SqlitePool,
+    value: &Option<String>,
+    label: &str,
+) -> Result<String, AppError> {
+    let value = normalize_or_now(pool, value, false).await?;
+    ensure_not_future(pool, &value, label).await?;
+    Ok(value)
+}
+
+pub fn ensure_not_future_at(value: &str, now: &str, label: &str) -> Result<(), AppError> {
+    if value > now {
+        return Err(AppError::Validation(format!(
+            "{label} não pode ser registrado no futuro."
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,6 +231,33 @@ mod tests {
         assert_eq!(
             normalize("2026-08-27", true).unwrap(),
             "2026-08-27 00:00:00"
+        );
+    }
+
+    #[test]
+    fn multibyte_input_is_validation_error_not_panic() {
+        // Cada um destes fatiava no meio de um char na implementação antiga.
+        for value in [
+            "2026-08-2éT10:00",
+            "2026-08-27T10:0é",
+            "é026-08-27",
+            "2026/08/27T10:00:0é",
+            "２０２６-08-27T10:00",
+        ] {
+            assert!(normalize(value, true).is_err(), "deveria rejeitar: {value}");
+        }
+    }
+
+    #[test]
+    fn future_fact_is_rejected_without_tolerance() {
+        assert!(
+            ensure_not_future_at("2099-01-01 00:00:00", "2026-12-31 12:00:00", "Inspeção").is_err()
+        );
+        assert!(
+            ensure_not_future_at("2026-12-31 12:00:01", "2026-12-31 12:00:00", "Inspeção").is_err()
+        );
+        assert!(
+            ensure_not_future_at("2026-12-31 12:00:00", "2026-12-31 12:00:00", "Inspeção").is_ok()
         );
     }
 

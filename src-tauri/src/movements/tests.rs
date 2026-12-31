@@ -431,3 +431,70 @@ async fn movement_appears_in_colony_timeline() {
         .unwrap();
     assert!(timeline.iter().any(|entry| entry.source_type == "movement"));
 }
+
+#[tokio::test]
+async fn internal_transfer_code_conflict_is_case_insensitive() {
+    // Achado 11: conflito de código NOCASE, como no resto do cadastro.
+    let pool = test_pool().await;
+    let seed = seed(&pool).await;
+    repository::create_colony(
+        &pool,
+        CreateColony {
+            meliponary_id: seed.target_meliponary_id.clone(),
+            species_id: seed.species_id.clone(),
+            code: "jat-001".into(),
+            origin_type: None,
+            origin_notes: None,
+            installed_at: None,
+            mother_colony_id: None,
+            notes: None,
+        },
+    )
+    .await
+    .unwrap();
+    let error = create(
+        &pool,
+        CreateMovement {
+            colony_id: seed.colony_id.clone(),
+            movement_type: "internal_transfer".into(),
+            moved_at: Some("2026-02-01 10:00:00".into()),
+            to_meliponary_id: Some(seed.target_meliponary_id.clone()),
+            to_box_id: None,
+            destination: None,
+            document_reference: None,
+            notes: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("código"), "{error}");
+}
+
+#[tokio::test]
+async fn future_transfer_is_rejected_without_changing_status() {
+    let pool = test_pool().await;
+    let seed = seed(&pool).await;
+    let error = create(
+        &pool,
+        CreateMovement {
+            colony_id: seed.colony_id.clone(),
+            movement_type: "internal_transfer".into(),
+            moved_at: Some("2099-02-01 10:00:00".into()),
+            to_meliponary_id: Some(seed.target_meliponary_id.clone()),
+            to_box_id: Some(seed.target_box_id.clone()),
+            destination: None,
+            document_reference: None,
+            notes: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("futuro"), "{error}");
+    let meliponary_id: String =
+        sqlx::query_scalar("SELECT meliponary_id FROM colonies WHERE id = ?")
+            .bind(&seed.colony_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(meliponary_id, seed.source_meliponary_id);
+}

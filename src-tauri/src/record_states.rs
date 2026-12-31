@@ -15,7 +15,10 @@ pub struct RecordAdminState {
     pub reversal_reason: Option<String>,
 }
 
-pub async fn list(pool: &SqlitePool) -> Result<Vec<RecordAdminState>, AppError> {
+pub async fn list(
+    pool: &SqlitePool,
+    page: crate::repository::Page,
+) -> Result<Vec<RecordAdminState>, AppError> {
     Ok(sqlx::query_as::<_, RecordAdminState>(
         "SELECT entity_type, entity_id, corrected_at, voided_at, void_reason, reversed_at, reversal_reason
          FROM (
@@ -40,8 +43,10 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<RecordAdminState>, AppError> 
             UNION ALL
             SELECT 'box_occupancy', id, corrected_at, NULL, NULL, NULL, NULL FROM colony_box_occupancies
          ) states
-         ORDER BY entity_type, entity_id",
+         ORDER BY entity_type, entity_id LIMIT ? OFFSET ?",
     )
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }
@@ -49,8 +54,12 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<RecordAdminState>, AppError> 
 #[tauri::command]
 pub async fn list_record_admin_states(
     pool: State<'_, SqlitePool>,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<RecordAdminState>, String> {
-    list(&pool).await.map_err(|error| error.to_string())
+    // Mapa interno de estados: default maior que o das listas de tela.
+    let page = crate::repository::Page::from_options(limit.or(Some(5_000)), offset);
+    list(&pool, page).await.map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -83,7 +92,9 @@ mod tests {
             .await
             .unwrap();
 
-        let states = list(&pool).await.unwrap();
+        let states = list(&pool, crate::repository::Page::default())
+            .await
+            .unwrap();
         let inspection = states
             .iter()
             .find(|item| item.entity_type == "inspection" && item.entity_id == "i1")
