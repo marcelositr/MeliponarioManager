@@ -18,6 +18,9 @@ O formato segue os princípios do [Keep a Changelog](https://keepachangelog.com/
 
 ### Fixed
 
+- Segurança de superfície (auditoria, Fase 4): anexo executável pode ser importado, mas não é aberto diretamente pelo app (bloqueio por extensão e por conteúdo, com aviso e caminho pelo "Mostrar no local"); restauração e exclusões definitivas exigem confirmação explícita validada no backend; exportação CSV não segue symlink nem sobrescreve arquivo existente.
+- Mídia com teto e conferência real: foto até 25 MiB com magic bytes conferidos (JPG/PNG/WebP), anexo até 50 MiB, tamanho gravado conferido após a cópia, caminho canonicalizado com contenção na área gerenciada (symlink não escapa), preview com leitura limitada e varredura na abertura removendo tombstones `.deleting-*` e arquivos órfãos de crash.
+- Exportações consistentes: JSON portátil lido em uma única transação de leitura, nome de export sem colisão (nunca trunca o anterior) e proteção anti-fórmula do CSV também nas células de data.
 - Backend endurecido (auditoria, Fase 3): pool SQLite explícito (WAL, `busy_timeout` de 5 s, pool pequeno), escritas ler-checar-escrever com `BEGIN IMMEDIATE` e índices únicos sobre nome normalizado de meliponário/espécie (migration 0018; duplicata pré-existente gera erro claro sem alterar dados).
 - Relógio único local: defaults e fallbacks não misturam mais UTC com horário local — manejo no mesmo dia da entrada da colônia não é mais rejeitado como anterior.
 - Domínio: fatos no futuro (inspeção, alimentação, produção, manutenção, divisão, movimentação, evento, ciclo de vida, retorno de transporte e correções) são bloqueados no backend, sem tolerância; colônia-mãe validada por meliponário, espécie e idade; conflito de código na transferência interna é case-insensitive; documento em movimentação anulada e foto em inspeção anulada são recusados; referência de documento anulado pode ser recadastrada.

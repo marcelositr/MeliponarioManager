@@ -1,4 +1,6 @@
 use super::*;
+use sqlx::{Sqlite, Transaction};
+use std::io::Write as _;
 
 fn blob_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -10,8 +12,11 @@ fn blob_hex(bytes: &[u8]) -> String {
     output
 }
 
-async fn export_rows(pool: &SqlitePool, sql: &'static str) -> Result<Vec<Value>, String> {
-    let rows = sqlx::query(sql).fetch_all(pool).await.map_err(|_| {
+async fn export_rows(
+    tx: &mut Transaction<'_, Sqlite>,
+    sql: &'static str,
+) -> Result<Vec<Value>, String> {
+    let rows = sqlx::query(sql).fetch_all(&mut **tx).await.map_err(|_| {
         "Não foi possível consultar uma estrutura para a exportação JSON.".to_owned()
     })?;
     let mut output = Vec::with_capacity(rows.len());
@@ -42,94 +47,148 @@ async fn export_rows(pool: &SqlitePool, sql: &'static str) -> Result<Vec<Value>,
     Ok(output)
 }
 
+/// All portable tables come from one read transaction, so the export is a
+/// consistent snapshot even if another command writes while it runs
+/// (finding 12).
 pub(super) async fn portable_tables(pool: &SqlitePool) -> Result<PortableTables, String> {
+    let mut tx = pool.begin().await.map_err(|_| {
+        "Não foi possível iniciar a leitura consistente para a exportação JSON.".to_owned()
+    })?;
+    let tables = read_portable_tables(&mut tx).await?;
+    tx.commit().await.map_err(|_| {
+        "Não foi possível concluir a leitura consistente para a exportação JSON.".to_owned()
+    })?;
+    Ok(tables)
+}
+
+pub(super) async fn read_portable_tables(
+    tx: &mut Transaction<'_, Sqlite>,
+) -> Result<PortableTables, String> {
     Ok(PortableTables {
-        meliponaries: export_rows(pool, "SELECT * FROM meliponaries ORDER BY created_at, id")
-            .await?,
-        species: export_rows(pool, "SELECT * FROM species ORDER BY created_at, id").await?,
-        boxes: export_rows(pool, "SELECT * FROM boxes ORDER BY created_at, id").await?,
+        meliponaries: export_rows(tx, "SELECT * FROM meliponaries ORDER BY created_at, id").await?,
+        species: export_rows(tx, "SELECT * FROM species ORDER BY created_at, id").await?,
+        boxes: export_rows(tx, "SELECT * FROM boxes ORDER BY created_at, id").await?,
         box_state_records: export_rows(
-            pool,
+            tx,
             "SELECT * FROM box_state_records ORDER BY occurred_at, created_at, id",
         )
         .await?,
-        colonies: export_rows(pool, "SELECT * FROM colonies ORDER BY created_at, id").await?,
+        colonies: export_rows(tx, "SELECT * FROM colonies ORDER BY created_at, id").await?,
         colony_box_occupancies: export_rows(
-            pool,
+            tx,
             "SELECT * FROM colony_box_occupancies ORDER BY started_at, created_at, id",
         )
         .await?,
         inspections: export_rows(
-            pool,
+            tx,
             "SELECT * FROM inspections ORDER BY inspected_at, created_at, id",
         )
         .await?,
         inspection_photos: export_rows(
-            pool,
+            tx,
             "SELECT * FROM inspection_photos ORDER BY created_at, id",
         )
         .await?,
-        feedings: export_rows(
-            pool,
-            "SELECT * FROM feedings ORDER BY fed_at, created_at, id",
-        )
-        .await?,
+        feedings: export_rows(tx, "SELECT * FROM feedings ORDER BY fed_at, created_at, id").await?,
         production_records: export_rows(
-            pool,
+            tx,
             "SELECT * FROM production_records ORDER BY harvested_at, created_at, id",
         )
         .await?,
         box_maintenance_records: export_rows(
-            pool,
+            tx,
             "SELECT * FROM box_maintenance_records ORDER BY maintained_at, created_at, id",
         )
         .await?,
         colony_events: export_rows(
-            pool,
+            tx,
             "SELECT * FROM colony_events ORDER BY occurred_at, created_at, id",
         )
         .await?,
         colony_divisions: export_rows(
-            pool,
+            tx,
             "SELECT * FROM colony_divisions ORDER BY performed_at, created_at, id",
         )
         .await?,
         colony_movements: export_rows(
-            pool,
+            tx,
             "SELECT * FROM colony_movements ORDER BY moved_at, created_at, id",
         )
         .await?,
         transport_returns: export_rows(
-            pool,
+            tx,
             "SELECT * FROM transport_returns ORDER BY returned_at, created_at, id",
         )
         .await?,
         movement_documents: export_rows(
-            pool,
+            tx,
             "SELECT * FROM movement_documents ORDER BY created_at, id",
         )
         .await?,
         colony_lifecycle_records: export_rows(
-            pool,
+            tx,
             "SELECT * FROM colony_lifecycle_records ORDER BY occurred_at, created_at, id",
         )
         .await?,
-        scheduled_tasks: export_rows(
-            pool,
-            "SELECT * FROM scheduled_tasks ORDER BY created_at, id",
-        )
-        .await?,
+        scheduled_tasks: export_rows(tx, "SELECT * FROM scheduled_tasks ORDER BY created_at, id")
+            .await?,
         audit_records: export_rows(
-            pool,
+            tx,
             "SELECT * FROM audit_records ORDER BY changed_at, created_at, id",
         )
         .await?,
         managed_attachments: export_rows(
-            pool,
+            tx,
             "SELECT * FROM managed_attachments ORDER BY created_at, id",
         )
         .await?,
     })
+}
+
+/// Writes a generated artifact under a fresh name and returns its path.
+/// `create_new` never truncates an earlier export (or follows a planted
+/// symlink) when two exports land in the same second; a name collision
+/// just draws a new suffix (finding 12).
+fn write_new_artifact(
+    dir: &Path,
+    stem: &str,
+    extension: &str,
+    bytes: &[u8],
+    error: &str,
+) -> Result<PathBuf, String> {
+    write_new_artifact_with_suffixes(dir, stem, extension, bytes, error, || {
+        Uuid::new_v4().to_string()[..8].to_owned()
+    })
+}
+
+pub(super) fn write_new_artifact_with_suffixes(
+    dir: &Path,
+    stem: &str,
+    extension: &str,
+    bytes: &[u8],
+    error: &str,
+    mut next_suffix: impl FnMut() -> String,
+) -> Result<PathBuf, String> {
+    for _ in 0..16 {
+        let path = dir.join(format!("{stem}-{}.{extension}", next_suffix()));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                if file.write_all(bytes).is_err() {
+                    drop(file);
+                    let _ = fs::remove_file(&path);
+                    return Err(error.to_owned());
+                }
+                return Ok(path);
+            }
+            Err(failure) if failure.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err(error.to_owned()),
+        }
+    }
+    Err(error.to_owned())
 }
 
 pub async fn export_portable_json(
@@ -154,16 +213,18 @@ pub async fn export_portable_json(
         assets_embedded: false,
         tables: portable_tables(&pool).await?,
     };
-    let path = export_dir.join(format!(
-        "estrutura-{created_at}-{}.json",
-        &Uuid::new_v4().to_string()[..8]
-    ));
-    let write_path = path.clone();
-    blocking(move || {
+    let stem = format!("estrutura-{created_at}");
+    let write_dir = export_dir.clone();
+    let path = blocking(move || {
         let bytes = serde_json::to_vec_pretty(&export)
             .map_err(|_| "Não foi possível serializar a exportação JSON.".to_owned())?;
-        fs::write(&write_path, bytes)
-            .map_err(|_| "Não foi possível gravar a exportação JSON.".to_owned())
+        write_new_artifact(
+            &write_dir,
+            &stem,
+            "json",
+            &bytes,
+            "Não foi possível gravar a exportação JSON.",
+        )
     })
     .await?;
     prune_old_artifacts(&export_dir, "estrutura-", EXPORT_RETENTION);
@@ -263,14 +324,16 @@ Alertas atuais: {}\
         ));
     }
 
-    let path = export_dir.join(format!(
-        "relatorio-{created_at}-{}.md",
-        &Uuid::new_v4().to_string()[..8]
-    ));
-    let write_path = path.clone();
-    blocking(move || {
-        fs::write(&write_path, report)
-            .map_err(|_| "Não foi possível gravar o relatório.".to_owned())
+    let stem = format!("relatorio-{created_at}");
+    let write_dir = export_dir.clone();
+    let path = blocking(move || {
+        write_new_artifact(
+            &write_dir,
+            &stem,
+            "md",
+            report.as_bytes(),
+            "Não foi possível gravar o relatório.",
+        )
     })
     .await?;
     prune_old_artifacts(&export_dir, "relatorio-", EXPORT_RETENTION);

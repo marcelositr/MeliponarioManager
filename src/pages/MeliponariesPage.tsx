@@ -13,7 +13,7 @@ type Props = {
   onEdit: (input: EditMeliponaryInput) => Promise<boolean>;
   onArchive: (input: EntityActionInput) => Promise<boolean>;
   onReactivate: (input: EntityActionInput) => Promise<boolean>;
-  onDelete: (input: EntityActionInput) => Promise<boolean>;
+  onDelete: (input: EntityActionInput, confirm: boolean) => Promise<boolean>;
   onNavigate: (view: View) => void;
 };
 const initialForm: CreateMeliponaryInput = { name: "", responsibleName: "", location: "", notes: "" };
@@ -53,7 +53,9 @@ export function MeliponariesPage({ items, busy, onCreate, onEdit, onArchive, onR
     const input = { id: reasonAction.item.id, reason };
     if (reasonAction.kind === "archive") return onArchive(input);
     if (reasonAction.kind === "reactivate") return onReactivate(input);
-    return onDelete(input);
+    // ReasonDialog confirmation: this is the explicit user approval the
+    // backend validates for the hard delete (finding 9).
+    return onDelete(input, true);
   }
 
   return <div className="page-stack">

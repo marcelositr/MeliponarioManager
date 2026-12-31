@@ -42,14 +42,14 @@ export function DataManagementPage() {
     try {
       let staged;
       try {
-        staged = await stageRestore(restorePath);
+        staged = await stageRestore(restorePath, false, approved);
       } catch (error) {
         // Backup sem manifest (legado/incompleto) só entra com confirmação
         // explícita: sem hash de integridade, a garantia é menor.
         if (!String(error).includes("LEGACY_CONFIRMATION_REQUIRED")) throw error;
         const legacyApproved = await confirm("Este backup não possui manifest de integridade (formato legado ou incompleto). Sem os hashes, não é possível garantir que banco e arquivos estão íntegros. Preparar a restauração mesmo assim?", { title: "Backup legado sem manifest", kind: "warning" });
         if (!legacyApproved) return;
-        staged = await stageRestore(restorePath, true);
+        staged = await stageRestore(restorePath, true, legacyApproved);
       }
       setResult({ kind: "success", text: `${staged.message}${staged.includesMedia ? " O backup inclui a pasta de mídia." : " O backup não inclui mídia; a mídia atual será guardada no backup de segurança e a área de arquivos começará vazia."}` });
     } catch (error) {

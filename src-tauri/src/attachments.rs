@@ -6,6 +6,21 @@ use tauri::{AppHandle, Manager, State};
 use tokio::fs;
 use uuid::Uuid;
 
+/// Approved ceiling for a managed attachment import (50 MiB). Executable
+/// attachments may still be imported; opening them is what gets refused
+/// (see `managed_files::ensure_attachment_openable`).
+const MAX_ATTACHMENT_BYTES: u64 = 50 * 1024 * 1024;
+
+fn ensure_attachment_size(byte_size: u64) -> Result<(), AppError> {
+    if byte_size > MAX_ATTACHMENT_BYTES {
+        return Err(AppError::Validation(format!(
+            "O anexo tem {:.1} MiB e o limite é 50 MiB. Compacte ou divida o arquivo e tente novamente.",
+            byte_size as f64 / (1024.0 * 1024.0)
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, FromRow)]
 struct ManagedAttachmentRow {
     id: String,
@@ -164,15 +179,13 @@ pub async fn import(
         ));
     }
 
+    ensure_attachment_size(metadata.len())?;
     let original_name = source_path
         .file_name()
         .and_then(|value| value.to_str())
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| AppError::Validation("O nome do arquivo é inválido.".to_owned()))?
         .to_owned();
-    let byte_size = i64::try_from(metadata.len()).map_err(|_| {
-        AppError::Validation("O arquivo é grande demais para ser registrado.".to_owned())
-    })?;
     let extension = safe_extension(&source_path);
     let mime_type = mime_type(extension.as_deref());
     let description = optional(&input.description)?;
@@ -195,9 +208,22 @@ pub async fn import(
     let target_path = target_dir.join(&stored_name);
     let relative_path = format!("media/attachments/meliponaries/{meliponary_id}/{stored_name}");
 
-    fs::copy(&source_path, &target_path)
+    let copied = fs::copy(&source_path, &target_path)
         .await
         .map_err(|_| storage_error("Não foi possível copiar o arquivo para a área gerenciada."))?;
+    // The stored size comes from the copy itself, checked against the
+    // source: a divergence means a truncated/changed file, never stored.
+    let byte_size = match managed_files::verified_copied_size(
+        copied,
+        metadata.len(),
+        "A cópia do anexo ficou incompleta. Tente importar novamente.",
+    ) {
+        Ok(byte_size) => byte_size,
+        Err(error) => {
+            let _ = fs::remove_file(&target_path).await;
+            return Err(error);
+        }
+    };
 
     let insert_result = sqlx::query(
         "INSERT INTO managed_attachments (
@@ -598,6 +624,73 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(count, 0);
+        let _ = fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn attachment_over_the_size_ceiling_is_refused_with_guidance() {
+        let pool = test_pool().await;
+        let meliponary_id = seed_meliponary(&pool).await;
+        let root = temp_root();
+        fs::create_dir_all(&root).await.unwrap();
+        let source = root.join("grande.pdf");
+        // Sparse file: over the ceiling without writing 50 MiB.
+        let file = fs::File::create(&source).await.unwrap();
+        file.set_len(MAX_ATTACHMENT_BYTES + 1).await.unwrap();
+        drop(file);
+        let data_dir = root.join("data");
+
+        let error = import(
+            &pool,
+            &data_dir,
+            ImportManagedAttachment {
+                meliponary_id,
+                source_path: source.to_string_lossy().into_owned(),
+                description: None,
+                notes: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("limite é 50 MiB"), "{message}");
+        assert!(!data_dir.exists());
+        let _ = fs::remove_dir_all(root).await;
+    }
+
+    #[test]
+    fn attachment_size_ceiling_is_50_mib() {
+        assert_eq!(MAX_ATTACHMENT_BYTES, 50 * 1024 * 1024);
+        assert!(ensure_attachment_size(MAX_ATTACHMENT_BYTES).is_ok());
+        assert!(ensure_attachment_size(MAX_ATTACHMENT_BYTES + 1).is_err());
+    }
+
+    #[tokio::test]
+    async fn executable_attachment_import_stays_allowed() {
+        // Only opening is refused; storing the file is the user's choice.
+        let pool = test_pool().await;
+        let meliponary_id = seed_meliponary(&pool).await;
+        let root = temp_root();
+        fs::create_dir_all(&root).await.unwrap();
+        let source = root.join("instalador.exe");
+        fs::write(&source, b"MZ\x90\x00programa").await.unwrap();
+        let data_dir = root.join("data");
+
+        let attachment = import(
+            &pool,
+            &data_dir,
+            ImportManagedAttachment {
+                meliponary_id,
+                source_path: source.to_string_lossy().into_owned(),
+                description: None,
+                notes: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(attachment.extension.as_deref(), Some("exe"));
+        assert!(attachment.file_exists);
+        assert_eq!(attachment.byte_size, 12);
         let _ = fs::remove_dir_all(root).await;
     }
 

@@ -314,3 +314,86 @@ async fn csv_export_writes_real_file_with_safe_content() {
 
     fs::remove_file(target).unwrap();
 }
+
+fn csv_input(kind: &str, path: &std::path::Path) -> CsvExportInput {
+    CsvExportInput {
+        kind: kind.to_owned(),
+        path: path.to_string_lossy().into_owned(),
+        filter: august_filter(),
+        colony_id: None,
+        include_audit: None,
+        species_id: None,
+        product_type: None,
+    }
+}
+
+#[tokio::test]
+async fn csv_export_protects_forged_date_cells_from_formulas() {
+    let pool = seed().await;
+    // A forged completed_at (e.g. from a restored backup) is not filtered
+    // by the period, so it reaches the CSV as-is unless protected.
+    sqlx::query(
+        "INSERT INTO scheduled_tasks(
+            id,meliponary_id,colony_id,task_type,title,scheduled_for,status,completed_at,created_at
+         ) VALUES(
+            'task-forged','m1','c1','inspection','Inspeção','2026-08-10 10:00:00','completed','=SUM(A1:A2)','2026-08-01 08:00:00'
+         )",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let target =
+        std::env::temp_dir().join(format!("meliponariomanager-report-{}.csv", Uuid::new_v4()));
+    super::csv::export(&pool, csv_input("agenda", &target))
+        .await
+        .unwrap();
+
+    let content = fs::read_to_string(&target).unwrap();
+    // Normal dates stay untouched; the forged one is neutralized.
+    assert!(content.contains("2026-08-10 10:00:00;Principal;"));
+    assert!(content.contains("'=SUM(A1:A2)"));
+    assert!(!content.contains(";=SUM"));
+
+    fs::remove_file(target).unwrap();
+}
+
+#[tokio::test]
+async fn csv_export_refuses_to_overwrite_existing_file() {
+    let pool = seed().await;
+    let target =
+        std::env::temp_dir().join(format!("meliponariomanager-report-{}.csv", Uuid::new_v4()));
+    fs::write(&target, "conteúdo anterior").unwrap();
+
+    let failure = super::csv::export(&pool, csv_input("production", &target))
+        .await
+        .unwrap_err();
+    assert!(failure.to_string().contains("Já existe um arquivo"));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "conteúdo anterior");
+
+    fs::remove_file(target).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn csv_export_does_not_follow_symlink_at_destination() {
+    let pool = seed().await;
+    let victim = std::env::temp_dir().join(format!("meliponariomanager-victim-{}", Uuid::new_v4()));
+    fs::write(&victim, "não tocar").unwrap();
+    let target =
+        std::env::temp_dir().join(format!("meliponariomanager-report-{}.csv", Uuid::new_v4()));
+    std::os::unix::fs::symlink(&victim, &target).unwrap();
+
+    let failure = super::csv::export(&pool, csv_input("production", &target))
+        .await
+        .unwrap_err();
+    assert!(failure.to_string().contains("Já existe um arquivo"));
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "não tocar");
+    assert!(fs::symlink_metadata(&target)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+
+    fs::remove_file(target).unwrap();
+    fs::remove_file(victim).unwrap();
+}

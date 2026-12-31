@@ -13,7 +13,7 @@ type Props = {
   onCreate: (input: CreateBoxInput) => Promise<boolean>;
   onEdit: (input: EditBoxInput) => Promise<boolean>;
   onChangeState: (input: ChangeBoxStateInput) => Promise<boolean>;
-  onDelete: (input: EntityActionInput) => Promise<boolean>;
+  onDelete: (input: EntityActionInput, confirm: boolean) => Promise<boolean>;
   onNavigate: Navigate;
 };
 const initialForm: CreateBoxInput = { meliponaryId: "", code: "", model: "", material: "", locationNote: "", notes: "" };
@@ -38,7 +38,7 @@ export function BoxesPage({ items, meliponaries, busy, onCreate, onEdit, onChang
   async function openDetail(item: HiveBox) { setDetail(item); try { setHistory(await listBoxStateHistory(item.id)); } catch { setHistory([]); } }
   async function confirmReason(reason: string) {
     if (!reasonAction) return false;
-    if (reasonAction.kind === "delete") return onDelete({ id: reasonAction.item.id, reason });
+    if (reasonAction.kind === "delete") return onDelete({ id: reasonAction.item.id, reason }, true);
     return onChangeState({ boxId: reasonAction.item.id, newStatus: reasonAction.nextState || "active", reason });
   }
 

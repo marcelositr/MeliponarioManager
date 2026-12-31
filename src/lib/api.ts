@@ -71,15 +71,17 @@ export const listColonyLifecycle = (colonyId: string, page?: PageParams) => invo
 export const editMeliponary = (input: EditMeliponaryInput) => invoke<Meliponary>("edit_meliponary", { input });
 export const archiveMeliponary = (input: EntityActionInput) => invoke<Meliponary>("archive_meliponary", { input });
 export const reactivateMeliponary = (input: EntityActionInput) => invoke<Meliponary>("reactivate_meliponary", { input });
-export const deleteMeliponary = (input: EntityActionInput) => invoke<void>("delete_meliponary", { input });
+// Finding 9: hard deletes carry the explicit confirmation the backend
+// validates; pages only pass `confirm: true` from the ReasonDialog.
+export const deleteMeliponary = (input: EntityActionInput, confirm = false) => invoke<void>("delete_meliponary", { input, confirm });
 export const editSpecies = (input: EditSpeciesInput) => invoke<Species>("edit_species", { input });
 export const archiveSpecies = (input: EntityActionInput) => invoke<Species>("archive_species", { input });
 export const reactivateSpecies = (input: EntityActionInput) => invoke<Species>("reactivate_species", { input });
-export const deleteSpecies = (input: EntityActionInput) => invoke<void>("delete_species", { input });
+export const deleteSpecies = (input: EntityActionInput, confirm = false) => invoke<void>("delete_species", { input, confirm });
 export const editBox = (input: EditBoxInput) => invoke<HiveBox>("edit_box", { input });
-export const deleteBox = (input: EntityActionInput) => invoke<void>("delete_box", { input });
+export const deleteBox = (input: EntityActionInput, confirm = false) => invoke<void>("delete_box", { input, confirm });
 export const editColony = (input: EditColonyInput) => invoke<Colony>("edit_colony", { input });
-export const deleteColony = (input: EntityActionInput) => invoke<void>("delete_colony", { input });
+export const deleteColony = (input: EntityActionInput, confirm = false) => invoke<void>("delete_colony", { input, confirm });
 export const listAuditRecords = (entityType: string, entityId: string, page?: PageParams) => invoke<AuditRecord[]>("list_audit_records", { entityType, entityId, limit: page?.limit, offset: page?.offset });
 export const listRecordAdminStates = (page?: PageParams) => invoke<RecordAdminState[]>("list_record_admin_states", { limit: page?.limit, offset: page?.offset });
 

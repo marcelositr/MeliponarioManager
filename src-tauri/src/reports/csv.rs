@@ -4,7 +4,7 @@ use super::{
 };
 use crate::repository::AppError;
 use sqlx::SqlitePool;
-use std::{fs, path::Path};
+use std::{fs, io::Write as _, path::Path};
 
 pub(super) async fn export(
     pool: &SqlitePool,
@@ -45,7 +45,7 @@ pub(super) async fn export(
                 push_row(
                     &mut csv,
                     &[
-                        text(&row.harvested_at),
+                        safe(&row.harvested_at),
                         safe(&row.meliponary_name),
                         safe(&row.colony_code),
                         safe(&row.species_name),
@@ -68,14 +68,14 @@ pub(super) async fn export(
                 push_row(
                     &mut csv,
                     &[
-                        text(&row.scheduled_for),
+                        safe(&row.scheduled_for),
                         safe(&row.meliponary_name),
                         safe(row.colony_code.as_deref().unwrap_or("")),
                         safe(row.box_code.as_deref().unwrap_or("")),
                         safe(task_type_label(&row.task_type)),
                         safe(&row.title),
                         safe(task_status_label(&row.status)),
-                        text(row.completed_at.as_deref().unwrap_or("")),
+                        safe(row.completed_at.as_deref().unwrap_or("")),
                         safe(timing_label(&row.timing)),
                     ],
                 );
@@ -105,7 +105,7 @@ pub(super) async fn export(
                 push_row(
                     &mut csv,
                     &[
-                        text(&row.occurred_at),
+                        safe(&row.occurred_at),
                         safe(&report.identity.colony_code),
                         safe(&row.category),
                         safe(&row.title),
@@ -125,7 +125,7 @@ pub(super) async fn export(
                 push_row(
                     &mut csv,
                     &[
-                        text(&row.maintained_at),
+                        safe(&row.maintained_at),
                         safe(&row.meliponary_name),
                         safe(&row.box_code),
                         safe(row.colony_code.as_deref().unwrap_or("")),
@@ -147,18 +147,45 @@ pub(super) async fn export(
 
     // Escrita fora das threads async (achado 32).
     let write_path = path.to_owned();
-    tokio::task::spawn_blocking(move || fs::write(&write_path, content))
+    tokio::task::spawn_blocking(move || write_new_csv(Path::new(&write_path), &content))
         .await
         .map_err(|_| {
             AppError::Validation("Não foi possível salvar o CSV no destino selecionado.".to_owned())
-        })?
-        .map_err(|_| {
-            AppError::Validation("Não foi possível salvar o CSV no destino selecionado.".to_owned())
-        })?;
+        })??;
     Ok(CsvExportResult {
         path: path.to_owned(),
         row_count,
     })
+}
+
+/// `create_new` refuses an existing destination instead of silently
+/// truncating it, and never follows a symlink planted at the chosen
+/// path (finding 9). The user picks another name and retries.
+fn write_new_csv(path: &Path, content: &str) -> Result<(), AppError> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|failure| {
+            if failure.kind() == std::io::ErrorKind::AlreadyExists {
+                AppError::Validation(
+                    "Já existe um arquivo nesse destino; escolha outro nome para não sobrescrever o arquivo atual."
+                        .to_owned(),
+                )
+            } else {
+                AppError::Validation(
+                    "Não foi possível salvar o CSV no destino selecionado.".to_owned(),
+                )
+            }
+        })?;
+    if file.write_all(content.as_bytes()).is_err() {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(AppError::Validation(
+            "Não foi possível salvar o CSV no destino selecionado.".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -167,17 +194,14 @@ struct CsvCell {
     protect_formula: bool,
 }
 
+/// Every string cell is formula-protected, dates included: a forged
+/// timestamp restored from a backup must not become a spreadsheet
+/// formula (finding 12). Only numeric cells skip protection, so a
+/// negative quantity stays a number.
 fn safe(value: &str) -> CsvCell {
     CsvCell {
         value: value.to_owned(),
         protect_formula: true,
-    }
-}
-
-fn text(value: &str) -> CsvCell {
-    CsvCell {
-        value: value.to_owned(),
-        protect_formula: false,
     }
 }
 

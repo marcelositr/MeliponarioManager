@@ -401,8 +401,9 @@ pub async fn stage_restore(
     app: AppHandle,
     backup_path: String,
     allow_legacy: bool,
+    confirm: Option<bool>,
 ) -> Result<RestoreStageResult, String> {
-    restore::stage_restore(app, backup_path, allow_legacy).await
+    restore::stage_restore(app, backup_path, allow_legacy, confirm).await
 }
 
 #[cfg(test)]

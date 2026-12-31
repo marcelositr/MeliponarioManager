@@ -54,6 +54,10 @@ O backend:
 
 O arquivo de origem permanece intacto.
 
+Limites e conferências na importação: foto de inspeção até 25 MiB, com magic bytes conferidos (JPG, PNG ou WebP — extensão disfarçada é recusada); anexo até 50 MiB. O tamanho gravado é o conferido após a cópia. Caminhos são canonicalizados com contenção na área gerenciada: symlink apontando para fora é recusado ao abrir, prever ou remover. Na abertura do app, uma varredura remove tombstones `.deleting-*` e arquivos gerenciados órfãos deixados por crash; arquivo referenciado no banco nunca é tocado.
+
+Anexo executável (`.exe`, `.desktop`, `.sh`, `.bat`, `.msi`, `.dll`, `.so` e afins, inclusive disfarçado por nome ou conteúdo) pode ser importado e guardado, mas não é aberto diretamente pelo app: a abertura é bloqueada com aviso, e o acesso continua pelo "Mostrar no local".
+
 ## Remoção
 
 A remoção de um anexo é explícita e confirmada pela interface.
