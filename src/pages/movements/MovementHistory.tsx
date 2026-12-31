@@ -44,9 +44,9 @@ export function MovementHistory({
       <h2>Histórico da colônia</h2>
       <p>O movimento de saída e o retorno são fatos separados. Reabrir um retorno preserva o registro anterior e a auditoria.</p>
     </div>
-    {!selectedColonyId ? <div className="empty-list">Selecione uma colônia na toolbar.</div> : loading ? <div className="empty-list">Carregando...</div> : movements.length === 0 ? <div className="empty-list">Nenhuma movimentação registrada.</div> : <div className="table-wrap">
+    {!selectedColonyId ? <div className="empty-list">Selecione uma colônia na toolbar.</div> : loading ? <div className="empty-list" role="status" aria-busy="true">Carregando...</div> : movements.length === 0 ? <div className="empty-list">Nenhuma movimentação registrada.</div> : <div className="table-wrap">
       <table className="data-table">
-        <thead><tr><th>Data</th><th>Tipo</th><th>Origem</th><th>Destino</th><th>Estado</th><th>Ações</th></tr></thead>
+        <thead><tr><th scope="col">Data</th><th scope="col">Tipo</th><th scope="col">Origem</th><th scope="col">Destino</th><th scope="col">Estado</th><th scope="col">Ações</th></tr></thead>
         <tbody>{movements.map((item) => {
           const state = recordStateMap.get(`movement:${item.id}`);
           const disabled = Boolean(state?.voidedAt || state?.reversedAt);
@@ -72,7 +72,7 @@ export function MovementHistory({
                 ? <><span className="badge status-active">Retornado</span><small className="cell-note">{formatDateTimeBr(transportReturn.returnedAt)}</small></>
                 : <span className="badge severity-attention">Transporte aberto</span>
               : <RecordStateBadge state={state} />}</td>
-            <td><RecordActions busy={busy || transportBusy} onOpen={() => onOpenDetail(item)} onEdit={disabled ? undefined : () => onEdit(item)} secondary={secondary} /></td>
+            <td><RecordActions contextLabel={`movimentação da colônia ${item.colonyCode}`} busy={busy || transportBusy} onOpen={() => onOpenDetail(item)} onEdit={disabled ? undefined : () => onEdit(item)} secondary={secondary} /></td>
           </tr>;
         })}</tbody>
       </table>

@@ -1,4 +1,8 @@
-use crate::{media::InspectionPhoto, repository::AppError, time};
+use crate::{
+    media::InspectionPhoto,
+    repository::{AppError, IpcError},
+    time,
+};
 use serde::Serialize;
 use sqlx::{FromRow, SqlitePool};
 use tauri::State;
@@ -218,30 +222,26 @@ pub async fn box_photos(
 pub async fn get_colony_record_center(
     pool: State<'_, SqlitePool>,
     colony_id: String,
-) -> Result<ColonyRecordCenter, String> {
-    colony(&pool, &colony_id)
-        .await
-        .map_err(|error| error.to_string())
+) -> Result<ColonyRecordCenter, IpcError> {
+    colony(&pool, &colony_id).await.map_err(IpcError::from)
 }
 
 #[tauri::command]
 pub async fn get_box_record_center(
     pool: State<'_, SqlitePool>,
     box_id: String,
-) -> Result<BoxRecordCenter, String> {
-    box_center(&pool, &box_id)
-        .await
-        .map_err(|error| error.to_string())
+) -> Result<BoxRecordCenter, IpcError> {
+    box_center(&pool, &box_id).await.map_err(IpcError::from)
 }
 
 #[tauri::command]
 pub async fn get_meliponary_record_center(
     pool: State<'_, SqlitePool>,
     meliponary_id: String,
-) -> Result<MeliponaryRecordCenter, String> {
+) -> Result<MeliponaryRecordCenter, IpcError> {
     meliponary(&pool, &meliponary_id)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(IpcError::from)
 }
 
 #[tauri::command]
@@ -250,14 +250,14 @@ pub async fn list_box_occupancies(
     box_id: String,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<BoxOccupancyHistory>, String> {
+) -> Result<Vec<BoxOccupancyHistory>, IpcError> {
     box_occupancies(
         &pool,
         &box_id,
         crate::repository::Page::from_options(limit, offset),
     )
     .await
-    .map_err(|error| error.to_string())
+    .map_err(IpcError::from)
 }
 
 #[tauri::command]
@@ -266,14 +266,14 @@ pub async fn list_box_context_photos(
     box_id: String,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<InspectionPhoto>, String> {
+) -> Result<Vec<InspectionPhoto>, IpcError> {
     box_photos(
         &pool,
         &box_id,
         crate::repository::Page::from_options(limit, offset),
     )
     .await
-    .map_err(|error| error.to_string())
+    .map_err(IpcError::from)
 }
 
 #[cfg(test)]

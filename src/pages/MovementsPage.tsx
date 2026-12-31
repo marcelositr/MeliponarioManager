@@ -139,7 +139,7 @@ export function MovementsPage({ colonies, meliponaries, boxes, busy, recordState
       movedAt: normalizeDateTime(movementForm.movedAt),
       toMeliponaryId: movementForm.movementType === "internal_transfer" ? movementForm.toMeliponaryId : undefined,
       toBoxId: movementForm.movementType === "internal_transfer" ? movementForm.toBoxId : undefined,
-      destination: movementForm.movementType === "internal_transfer" ? undefined : movementForm.destination,
+      destination: movementForm.movementType === "internal_transfer" ? undefined : movementForm.destination?.trim(),
       documentReference: undefined,
     };
     if (await onCreateMovement(input)) {
@@ -170,7 +170,7 @@ export function MovementsPage({ colonies, meliponaries, boxes, busy, recordState
 
   async function submitDocument(event: FormEvent) {
     event.preventDefault();
-    const input = { ...documentForm, issuedAt: normalizeDateTime(documentForm.issuedAt), validUntil: normalizeDateTime(documentForm.validUntil) };
+    const input = { ...documentForm, referenceNumber: documentForm.referenceNumber.trim(), issuedAt: normalizeDateTime(documentForm.issuedAt), validUntil: normalizeDateTime(documentForm.validUntil) };
     if (await onCreateDocument(input)) {
       const movementId = documentForm.movementId;
       setDocumentForm({ ...documentInitial, movementId });
@@ -185,7 +185,7 @@ export function MovementsPage({ colonies, meliponaries, boxes, busy, recordState
   async function submitMovementEdit(event: FormEvent) {
     event.preventDefault();
     if (!movementEdit) return;
-    if (await onCorrectMovement(movementEdit)) { setMovementEdit(null); await reloadMovements(); }
+    if (await onCorrectMovement({ ...movementEdit, destination: movementEdit.destination?.trim() || undefined, reason: movementEdit.reason.trim() })) { setMovementEdit(null); await reloadMovements(); }
   }
 
   function beginDocumentEdit(doc: MovementDocument) {
@@ -195,7 +195,7 @@ export function MovementsPage({ colonies, meliponaries, boxes, busy, recordState
   async function submitDocumentEdit(event: FormEvent) {
     event.preventDefault();
     if (!documentEdit) return;
-    const payload: UpdateMovementDocumentInput = { ...documentEdit, issuedAt: normalizeDateTime(documentEdit.issuedAt), validUntil: normalizeDateTime(documentEdit.validUntil) };
+    const payload: UpdateMovementDocumentInput = { ...documentEdit, referenceNumber: documentEdit.referenceNumber.trim(), reason: documentEdit.reason.trim(), issuedAt: normalizeDateTime(documentEdit.issuedAt), validUntil: normalizeDateTime(documentEdit.validUntil) };
     if (await onUpdateDocument(payload)) { setDocumentEdit(null); await reloadDocuments(); }
   }
 
@@ -242,8 +242,8 @@ export function MovementsPage({ colonies, meliponaries, boxes, busy, recordState
 
     <Dialog open={Boolean(returnTarget)} onClose={() => !transportBusy && setReturnTarget(null)} title="Registrar retorno" description={returnTarget ? `${returnTarget.colonyCode} · ${returnTarget.destination || "Transporte temporário"}` : ""} size="small">
       {returnTarget && <form className="form-grid" onSubmit={submitReturn}>
-        <label className="field full"><span>Data e hora do retorno</span><input autoFocus required type="datetime-local" value={returnForm.returnedAt} onChange={(event) => setReturnForm({ ...returnForm, returnedAt: event.target.value })} /></label>
-        <label className="field full"><span>Observações do retorno</span><textarea rows={3} value={returnForm.notes} onChange={(event) => setReturnForm({ ...returnForm, notes: event.target.value })} placeholder="Condição da colônia, intercorrências ou observações do retorno." /></label>
+        <label className="field full"><span>Data e hora do retorno</span><input autoFocus required type="datetime-local" min={toInputDateTime(returnTarget.movedAt)} value={returnForm.returnedAt} onChange={(event) => setReturnForm({ ...returnForm, returnedAt: event.target.value })} /></label>
+        <label className="field full"><span>Observações do retorno</span><textarea rows={3} value={returnForm.notes} onChange={(event) => setReturnForm({ ...returnForm, notes: event.target.value })} placeholder="Condição da colônia, intercorrências ou observações do retorno." maxLength={2000} /></label>
         <div className="form-actions full"><button className="button-secondary" type="button" onClick={() => setReturnTarget(null)} disabled={transportBusy}>Cancelar</button><button type="submit" disabled={transportBusy || !returnForm.returnedAt}>{transportBusy ? "Registrando..." : "Concluir transporte"}</button></div>
       </form>}
     </Dialog>
@@ -253,7 +253,7 @@ export function MovementsPage({ colonies, meliponaries, boxes, busy, recordState
     </Dialog>
 
     <Dialog open={Boolean(movementEdit)} onClose={() => !busy && setMovementEdit(null)} title="Corrigir dados descritivos" description="Tipo, data e relações de transferência são consequenciais e não são reescritos por esta edição." size="medium">
-      {movementEdit && <form className="form-grid" onSubmit={submitMovementEdit}><label className="field full"><span>Destino textual</span><input value={movementEdit.destination || ""} onChange={(event) => setMovementEdit({ ...movementEdit, destination: event.target.value || undefined })} /></label><label className="field full"><span>Observações</span><textarea rows={3} value={movementEdit.notes || ""} onChange={(event) => setMovementEdit({ ...movementEdit, notes: event.target.value })} /></label><label className="field full"><span>Motivo da correção</span><textarea required rows={3} value={movementEdit.reason} onChange={(event) => setMovementEdit({ ...movementEdit, reason: event.target.value })} /></label><div className="form-actions full"><button className="button-secondary" type="button" onClick={() => setMovementEdit(null)} disabled={busy}>Cancelar</button><button type="submit" disabled={busy || !movementEdit.reason.trim()}>Salvar correção</button></div></form>}
+      {movementEdit && <form className="form-grid" onSubmit={submitMovementEdit}><label className="field full"><span>Destino textual</span><input value={movementEdit.destination || ""} onChange={(event) => setMovementEdit({ ...movementEdit, destination: event.target.value || undefined })} maxLength={160} /></label><label className="field full"><span>Observações</span><textarea rows={3} value={movementEdit.notes || ""} onChange={(event) => setMovementEdit({ ...movementEdit, notes: event.target.value })} maxLength={2000} /></label><label className="field full"><span>Motivo da correção</span><textarea required rows={3} value={movementEdit.reason} onChange={(event) => setMovementEdit({ ...movementEdit, reason: event.target.value })} maxLength={1000} /></label><div className="form-actions full"><button className="button-secondary" type="button" onClick={() => setMovementEdit(null)} disabled={busy}>Cancelar</button><button type="submit" disabled={busy || !movementEdit.reason.trim()}>Salvar correção</button></div></form>}
     </Dialog>
 
     <MovementDocumentsDialog

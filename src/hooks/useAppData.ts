@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   archiveMeliponary, archiveSpecies, changeBoxState, changeColonyLifecycle, correctBoxMaintenance,
   correctBoxOccupancy, correctColonyDivision, correctColonyEvent, correctFeeding, correctInspection,
@@ -6,8 +6,8 @@ import {
   createColonyDivision, createColonyEvent, createColonyMovement, createFeeding, createInspection,
   createMeliponary, createMovementDocument, createProductionRecord, createSpecies, deleteBox,
   deleteColony, deleteInspectionPhoto, deleteMeliponary, deleteSpecies, editBox, editColony,
-  editMeliponary, editSpecies, importInspectionPhoto, listRecordAdminStates, loadCoreData,
-  loadDashboardStats, placeColony, reactivateMeliponary, reactivateSpecies, reverseColonyLifecycle,
+  editMeliponary, editSpecies, importInspectionPhoto, listRecordAdminStates, loadCoreDataPartial,
+  loadDashboardStatsPartial, placeColony, reactivateMeliponary, reactivateSpecies, reverseColonyLifecycle,
   reverseColonyMovement, updateMovementDocument, voidBoxMaintenance, voidColonyDivision,
   voidColonyEvent, voidFeeding, voidInspection, voidMovementDocument, voidProductionRecord,
   voidTransport,
@@ -39,13 +39,47 @@ export function useAppData() {
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<Feedback>(null);
 
+  const refreshSequence = useRef(0);
+  const mutationInFlight = useRef(false);
+
+  // Sequenced and partial (audit finding 17): only the latest refresh may
+  // publish state or report failure, and fields that loaded are applied even
+  // when others fail. It still throws on any failure so callers (manual
+  // refresh, mutation flow) can tell a partial refresh from a clean one;
+  // `partial` marks that some data did load.
   const refresh = useCallback(async () => {
-    const [coreData, dashboardStats, adminStates] = await Promise.all([loadCoreData(), loadDashboardStats(), listRecordAdminStates()]);
-    setData(coreData); setStats(dashboardStats); setRecordStates(adminStates); setConnectionStatus("Conectado");
+    const sequence = ++refreshSequence.current;
+    const [core, dashboard, adminStates] = await Promise.all([
+      loadCoreDataPartial(),
+      loadDashboardStatsPartial(),
+      listRecordAdminStates().then(
+        (value) => ({ value, failures: [] as unknown[] }),
+        (error: unknown) => ({ value: undefined, failures: [error] }),
+      ),
+    ]);
+    if (sequence !== refreshSequence.current) return;
+    const failures = [...core.failures, ...dashboard.failures, ...adminStates.failures];
+    const loadedSomething = Object.keys(core.value).length > 0
+      || Object.keys(dashboard.value).length > 0
+      || adminStates.value !== undefined;
+    if (Object.keys(core.value).length > 0) setData((current) => ({ ...current, ...core.value }));
+    if (Object.keys(dashboard.value).length > 0) setStats((current) => ({ ...current, ...dashboard.value }));
+    if (adminStates.value !== undefined) setRecordStates(adminStates.value);
+    if (loadedSomething) setConnectionStatus(failures.length > 0 ? "Conectado (parcial)" : "Conectado");
+    if (failures.length > 0) {
+      const failure = new Error("Refresh completed with failures") as Error & { partial: boolean; failures: unknown[] };
+      failure.partial = loadedSomething;
+      failure.failures = failures;
+      throw failure;
+    }
   }, []);
 
   useEffect(() => {
-    refresh().catch(() => {
+    refresh().catch((error: unknown) => {
+      if ((error as { partial?: boolean } | null)?.partial) {
+        setFeedback({ kind: "error", text: "Alguns dados não puderam ser carregados. Use Atualizar para tentar novamente." });
+        return;
+      }
       setConnectionStatus("Abra pelo Tauri");
       setFeedback({ kind: "error", text: "Não foi possível acessar o banco local. Execute a aplicação pelo Tauri." });
     });
@@ -54,6 +88,8 @@ export function useAppData() {
   const recordStateMap = useMemo(() => new Map(recordStates.map((item) => [`${item.entityType}:${item.entityId}`, item])), [recordStates]);
 
   async function runMutation(action: () => Promise<unknown>, successMessage: string): Promise<boolean> {
+    if (mutationInFlight.current) return false;
+    mutationInFlight.current = true;
     setBusy(true); setFeedback(null);
     try {
       const result = await runMutationFlow(action, refresh);
@@ -68,6 +104,7 @@ export function useAppData() {
       setFeedback({ kind: "success", text: successMessage });
       return true;
     } finally {
+      mutationInFlight.current = false;
       setBusy(false);
     }
   }
@@ -76,6 +113,8 @@ export function useAppData() {
     createMeliponary: (input: CreateMeliponaryInput) => runMutation(() => createMeliponary(input), "Meliponário cadastrado com sucesso."),
     createSpecies: (input: CreateSpeciesInput) => runMutation(() => createSpecies(input), "Espécie cadastrada com sucesso."),
     importSpeciesCsv: async (sourcePath: string): Promise<SpeciesImportResult | null> => {
+      if (mutationInFlight.current) return null;
+      mutationInFlight.current = true;
       setBusy(true); setFeedback(null);
       try {
         let result: SpeciesImportResult;
@@ -98,6 +137,7 @@ export function useAppData() {
         }
         return result;
       } finally {
+        mutationInFlight.current = false;
         setBusy(false);
       }
     },

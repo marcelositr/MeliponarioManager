@@ -18,10 +18,10 @@
 .managed-files-table td { min-width: 0; vertical-align: middle; }
 .managed-files-table td:first-child strong, .managed-files-table td:nth-child(5) { overflow-wrap: anywhere; }
 
-.file-missing-label { display: block; margin-top: 3px; color: var(--danger); font-size: 10px; font-weight: 700; }
+.file-missing-label { display: block; margin-top: 3px; color: var(--danger); font-size: 12px; font-weight: 700; }
 .photo-record-card { min-width: 0; display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 12px; align-items: start; }
 .photo-record-content { min-width: 0; }
-.photo-thumbnail { width: 112px; aspect-ratio: 4 / 3; display: grid; place-items: center; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-secondary); color: var(--text-muted); font-size: 10px; line-height: 1.3; text-align: center; }
+.photo-thumbnail { width: 112px; aspect-ratio: 4 / 3; display: grid; place-items: center; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-secondary); color: var(--text-muted); font-size: 12px; line-height: 1.3; text-align: center; }
 .photo-thumbnail img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .photo-thumbnail-missing, .photo-thumbnail-error { border-style: dashed; }
 .files-diagnostic-panel .workspace-actions { justify-content: flex-start; }
@@ -30,13 +30,13 @@
 .diagnostic-ok { color: var(--success); }
 .diagnostic-groups { min-width: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .diagnostic-groups > div { min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-secondary); }
-.diagnostic-groups h3 { margin: 0 0 8px; font-size: 11px; }
+.diagnostic-groups h3 { margin: 0 0 8px; font-size: 12px; }
 .diagnostic-list { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
 .diagnostic-list li { min-width: 0; padding-top: 7px; border-top: 1px solid var(--border); }
 .diagnostic-list li:first-child { padding-top: 0; border-top: 0; }
 .diagnostic-list strong, .diagnostic-list span { display: block; overflow-wrap: anywhere; }
-.diagnostic-list strong { font-size: 11px; }
-.diagnostic-list span { margin-top: 2px; color: var(--text-muted); font-size: 10px; }
+.diagnostic-list strong { font-size: 12px; }
+.diagnostic-list span { margin-top: 2px; color: var(--text-muted); font-size: 12px; }
 
 @media (max-width: 1199px) {
   .managed-files-table { min-width: 700px; }

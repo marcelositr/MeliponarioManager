@@ -2,7 +2,19 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { reconcileManualMeliponaryChange, toNavigationIntent } from "../src/lib/navigation.ts";
-import { formatDateTimeBr, linkedFactLabel, publicError } from "../src/lib/presentation.ts";
+import {
+  alertTypeLabel,
+  colonyStatusLabel,
+  errorCode,
+  formatDateTimeBr,
+  linkedFactLabel,
+  normalizeDateTime,
+  productLabel,
+  publicError,
+  severityLabel,
+  strengthLabel,
+  toInputDateTime,
+} from "../src/lib/presentation.ts";
 
 async function source(path) {
   return readFile(new URL(`../${path}`, import.meta.url), "utf8");
@@ -201,11 +213,65 @@ test("presentation keeps canonical persistence out of visible dates", () => {
   assert.equal(formatDateTimeBr(undefined), "—");
 });
 
-test("technical backend errors are replaced with a public fallback", () => {
+test("structured IPC errors are translated by code, raw errors never shown", () => {
   const fallback = "Não foi possível salvar.";
+  // Finding 35: only a known backend code may surface its message.
+  assert.equal(
+    publicError({ code: "validation", message: "A colônia já ocupa outra caixa." }, fallback),
+    "A colônia já ocupa outra caixa.",
+  );
+  assert.equal(
+    publicError({ code: "not_found", message: "Colônia não encontrada." }, fallback),
+    "Colônia não encontrada.",
+  );
+  assert.equal(
+    publicError({ code: "operation", message: "Não foi possível gravar o arquivo." }, fallback),
+    "Não foi possível gravar o arquivo.",
+  );
+  // Database failures collapse to the contextual fallback.
+  assert.equal(
+    publicError({ code: "database", message: "Não foi possível acessar os dados locais." }, fallback),
+    fallback,
+  );
+  // Raw strings / JS errors / unknown codes are never displayed, so an
+  // internal path cannot leak through a message heuristic.
   assert.equal(publicError("SQLx database error: UNIQUE constraint failed", fallback), fallback);
-  assert.equal(publicError(new Error("SQLite constraint failed"), fallback), fallback);
-  assert.equal(publicError("A colônia já ocupa outra caixa.", fallback), "A colônia já ocupa outra caixa.");
+  assert.equal(publicError(new Error("/home/usuario/segredo.db: Permission denied"), fallback), fallback);
+  assert.equal(publicError("A colônia já ocupa outra caixa.", fallback), fallback);
+  assert.equal(publicError({ code: "surprise", message: "/etc/passwd" }, fallback), fallback);
+  assert.equal(publicError({ code: "validation", message: "  " }, fallback), fallback);
+  assert.equal(publicError(undefined, fallback), fallback);
+});
+
+test("legacy restore confirmation is identified by code, not message text", () => {
+  const error = {
+    code: "legacy_confirmation_required",
+    message: "este backup não possui manifest de integridade.",
+  };
+  assert.equal(errorCode(error), "legacy_confirmation_required");
+  assert.equal(publicError(error, "fallback"), error.message);
+  assert.equal(errorCode("LEGACY_CONFIRMATION_REQUIRED: texto"), null);
+  assert.equal(errorCode(null), null);
+});
+
+test("shared date/time helpers convert between input and persisted forms", () => {
+  assert.equal(normalizeDateTime("2026-08-28T09:05"), "2026-08-28 09:05:00");
+  assert.equal(normalizeDateTime("2026-08-28T09:05:30"), "2026-08-28 09:05:30");
+  assert.equal(normalizeDateTime(""), undefined);
+  assert.equal(normalizeDateTime(undefined), undefined);
+  assert.equal(toInputDateTime("2026-08-28 09:05:30"), "2026-08-28T09:05");
+});
+
+test("shared domain labels keep the existing Portuguese wording", () => {
+  assert.equal(severityLabel("critical"), "Crítico");
+  assert.equal(severityLabel("info"), "Informativo");
+  assert.equal(alertTypeLabel("weak_colony"), "Colônia fraca");
+  assert.equal(colonyStatusLabel("weak"), "Fraca (legado)");
+  assert.equal(strengthLabel("strong"), "Forte");
+  assert.equal(strengthLabel("unknown"), "Não avaliada");
+  assert.equal(strengthLabel(null, "Sem avaliação"), "Sem avaliação");
+  assert.equal(productLabel("propolis"), "Própolis");
+  assert.equal(productLabel("other"), "Outro produto");
 });
 
 test("linked facts expose human meaning instead of internal identifiers", () => {

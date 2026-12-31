@@ -2,9 +2,10 @@ import { createPortal } from "react-dom";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 
 type SecondaryAction = { label: string; onClick: () => void; disabled?: boolean; danger?: boolean };
-type RecordActionsProps = { onOpen?: () => void; onEdit?: () => void; secondary?: SecondaryAction[]; busy?: boolean; children?: ReactNode };
+type RecordActionsProps = { onOpen?: () => void; onEdit?: () => void; secondary?: SecondaryAction[]; busy?: boolean; contextLabel?: string; children?: ReactNode };
 
-export function RecordActions({ onOpen, onEdit, secondary = [], busy = false, children }: RecordActionsProps) {
+export function RecordActions({ onOpen, onEdit, secondary = [], busy = false, contextLabel, children }: RecordActionsProps) {
+  const moreActionsLabel = contextLabel ? `Mais ações de ${contextLabel}` : "Mais ações";
   const available = secondary.filter((action) => !action.disabled);
   const [open, setOpen] = useState(false);
   const [menuStyle, setMenuStyle] = useState<CSSProperties>({ top: 0, left: 0, visibility: "hidden" });
@@ -100,7 +101,7 @@ export function RecordActions({ onOpen, onEdit, secondary = [], busy = false, ch
   }
 
   const menu = open && typeof document !== "undefined"
-    ? createPortal(<div id={menuId} ref={menuRef} className="action-menu-popover" role="menu" aria-label="Mais ações" style={menuStyle}>
+    ? createPortal(<div id={menuId} ref={menuRef} className="action-menu-popover" role="menu" aria-label={moreActionsLabel} style={menuStyle}>
       {available.map((action) => <button key={action.label} type="button" role="menuitem" className={action.danger ? "danger-action" : undefined} onKeyDown={onItemKeyDown} onClick={() => runAction(action)} disabled={busy}>{action.label}</button>)}
     </div>, document.body)
     : null;
@@ -110,7 +111,7 @@ export function RecordActions({ onOpen, onEdit, secondary = [], busy = false, ch
     {onEdit && <button className="table-action" type="button" onClick={onEdit} disabled={busy}>Editar</button>}
     {children}
     {available.length > 0 && <div className="action-menu" ref={rootRef}>
-      <button ref={triggerRef} className="action-menu-trigger" type="button" aria-label="Mais ações" title="Mais ações" aria-haspopup="menu" aria-controls={open ? menuId : undefined} aria-expanded={open} onClick={() => open ? setOpen(false) : openMenu()} onKeyDown={onTriggerKeyDown}>⋮</button>
+      <button ref={triggerRef} className="action-menu-trigger" type="button" aria-label={moreActionsLabel} title={moreActionsLabel} aria-haspopup="menu" aria-controls={open ? menuId : undefined} aria-expanded={open} onClick={() => open ? setOpen(false) : openMenu()} onKeyDown={onTriggerKeyDown}>⋮</button>
       {menu}
     </div>}
   </div>;

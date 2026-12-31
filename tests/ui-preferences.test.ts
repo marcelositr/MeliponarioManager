@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normalizeActiveMeliponary, normalizeTheme, readSidebarCollapsed, resolveTheme } from "../src/lib/ui-preferences.ts";
+import { normalizeActiveMeliponary, normalizeTheme, readSidebarCollapsed, readUiPreference, resolveTheme, writeUiPreference } from "../src/lib/ui-preferences.ts";
 
 test("theme preference accepts light, dark and system and rejects unknown values", () => {
   assert.equal(normalizeTheme("light"), "light");
@@ -28,4 +28,24 @@ test("sidebar persistence uses only the explicit collapsed marker", () => {
   assert.equal(readSidebarCollapsed("1"), true);
   assert.equal(readSidebarCollapsed("0"), false);
   assert.equal(readSidebarCollapsed(null), false);
+});
+
+test("preference storage failures fall back instead of throwing", () => {
+  const blocked = {
+    getItem() { throw new Error("blocked"); },
+    setItem() { throw new Error("blocked"); },
+  };
+  assert.equal(readUiPreference("meliponario.ui.theme", blocked), null);
+  assert.doesNotThrow(() => writeUiPreference("meliponario.ui.theme", "dark", blocked));
+});
+
+test("preference storage round-trips through an available storage", () => {
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value); },
+  };
+  writeUiPreference("meliponario.ui.theme", "dark", storage);
+  assert.equal(readUiPreference("meliponario.ui.theme", storage), "dark");
+  assert.equal(readUiPreference("missing", storage), null);
 });

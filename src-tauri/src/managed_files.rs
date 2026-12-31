@@ -1,4 +1,4 @@
-use crate::repository::AppError;
+use crate::repository::{AppError, IpcError};
 use serde::Serialize;
 use sqlx::SqlitePool;
 use std::{
@@ -304,7 +304,7 @@ pub async fn open_managed_attachment(
     app: AppHandle,
     pool: State<'_, SqlitePool>,
     attachment_id: String,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     let row: Option<(String, String)> =
         sqlx::query_as("SELECT relative_path, original_name FROM managed_attachments WHERE id = ?")
             .bind(attachment_id.trim())
@@ -313,11 +313,11 @@ pub async fn open_managed_attachment(
             .map_err(|_| "Não foi possível consultar o arquivo.".to_owned())?;
     let (relative_path, original_name) = row.ok_or_else(|| "Anexo não encontrado.".to_owned())?;
     ensure_managed_prefix(&relative_path, &["media", "attachments", "meliponaries"])
-        .map_err(|error| error.to_string())?;
+        .map_err(IpcError::from)?;
     let path = managed_file_path(&app, &relative_path)?;
     // Executables are never launched from the app; reveal stays allowed.
     ensure_attachment_openable(&path, &original_name)?;
-    launch_path(&app, &path, false)
+    launch_path(&app, &path, false).map_err(IpcError::from)
 }
 
 #[tauri::command]
@@ -325,7 +325,7 @@ pub async fn reveal_managed_attachment(
     app: AppHandle,
     pool: State<'_, SqlitePool>,
     attachment_id: String,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     let relative_path: Option<String> =
         sqlx::query_scalar("SELECT relative_path FROM managed_attachments WHERE id = ?")
             .bind(attachment_id.trim())
@@ -334,8 +334,8 @@ pub async fn reveal_managed_attachment(
             .map_err(|_| "Não foi possível consultar o arquivo.".to_owned())?;
     let relative_path = relative_path.ok_or_else(|| "Anexo não encontrado.".to_owned())?;
     ensure_managed_prefix(&relative_path, &["media", "attachments", "meliponaries"])
-        .map_err(|error| error.to_string())?;
-    open_path(&app, &relative_path, true)
+        .map_err(IpcError::from)?;
+    open_path(&app, &relative_path, true).map_err(IpcError::from)
 }
 
 #[tauri::command]
@@ -343,7 +343,7 @@ pub async fn open_inspection_photo(
     app: AppHandle,
     pool: State<'_, SqlitePool>,
     photo_id: String,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     let relative_path: Option<String> =
         sqlx::query_scalar("SELECT relative_path FROM inspection_photos WHERE id = ?")
             .bind(photo_id.trim())
@@ -351,9 +351,8 @@ pub async fn open_inspection_photo(
             .await
             .map_err(|_| "Não foi possível consultar a foto.".to_owned())?;
     let relative_path = relative_path.ok_or_else(|| "Foto não encontrada.".to_owned())?;
-    ensure_managed_prefix(&relative_path, &["media", "inspections"])
-        .map_err(|error| error.to_string())?;
-    open_path(&app, &relative_path, false)
+    ensure_managed_prefix(&relative_path, &["media", "inspections"]).map_err(IpcError::from)?;
+    open_path(&app, &relative_path, false).map_err(IpcError::from)
 }
 
 #[tauri::command]
@@ -361,7 +360,7 @@ pub async fn reveal_inspection_photo(
     app: AppHandle,
     pool: State<'_, SqlitePool>,
     photo_id: String,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     let relative_path: Option<String> =
         sqlx::query_scalar("SELECT relative_path FROM inspection_photos WHERE id = ?")
             .bind(photo_id.trim())
@@ -369,9 +368,8 @@ pub async fn reveal_inspection_photo(
             .await
             .map_err(|_| "Não foi possível consultar a foto.".to_owned())?;
     let relative_path = relative_path.ok_or_else(|| "Foto não encontrada.".to_owned())?;
-    ensure_managed_prefix(&relative_path, &["media", "inspections"])
-        .map_err(|error| error.to_string())?;
-    open_path(&app, &relative_path, true)
+    ensure_managed_prefix(&relative_path, &["media", "inspections"]).map_err(IpcError::from)?;
+    open_path(&app, &relative_path, true).map_err(IpcError::from)
 }
 
 fn collect_files(root: &Path, data_dir: &Path, output: &mut Vec<String>) {
@@ -418,7 +416,7 @@ fn collect_managed_files(data_dir: &Path) -> Vec<String> {
 pub async fn diagnose_managed_files(
     app: AppHandle,
     pool: State<'_, SqlitePool>,
-) -> Result<ManagedFilesDiagnostic, String> {
+) -> Result<ManagedFilesDiagnostic, IpcError> {
     let data_dir = app
         .path()
         .app_data_dir()
@@ -474,7 +472,7 @@ pub async fn diagnose_managed_files(
         }
     })
     .await
-    .map_err(|_| "Não foi possível concluir o diagnóstico de arquivos.".to_owned())
+    .map_err(|_| IpcError::from("Não foi possível concluir o diagnóstico de arquivos."))
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

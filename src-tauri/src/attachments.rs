@@ -1,4 +1,7 @@
-use crate::{managed_files, repository::AppError};
+use crate::{
+    managed_files,
+    repository::{AppError, IpcError},
+};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
 use std::path::{Path, PathBuf};
@@ -374,10 +377,13 @@ pub async fn remove(
     Ok(())
 }
 
-fn public_error(error: AppError, fallback: &str) -> String {
+fn public_error(error: AppError, fallback: &str) -> IpcError {
     match error {
-        AppError::Validation(message) | AppError::NotFound(message) => message,
-        AppError::Database(_) => fallback.to_owned(),
+        AppError::Database(_) => IpcError {
+            code: "database".to_owned(),
+            message: fallback.to_owned(),
+        },
+        other => IpcError::from(other),
     }
 }
 
@@ -386,7 +392,7 @@ pub async fn import_meliponary_attachment(
     app: AppHandle,
     pool: State<'_, SqlitePool>,
     input: ImportManagedAttachment,
-) -> Result<ManagedAttachment, String> {
+) -> Result<ManagedAttachment, IpcError> {
     let data_dir = app
         .path()
         .app_data_dir()
@@ -403,7 +409,7 @@ pub async fn list_meliponary_attachments(
     meliponary_id: String,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<ManagedAttachment>, String> {
+) -> Result<Vec<ManagedAttachment>, IpcError> {
     let data_dir = app
         .path()
         .app_data_dir()
@@ -423,7 +429,7 @@ pub async fn update_meliponary_attachment(
     app: AppHandle,
     pool: State<'_, SqlitePool>,
     input: UpdateManagedAttachment,
-) -> Result<ManagedAttachment, String> {
+) -> Result<ManagedAttachment, IpcError> {
     let data_dir = app
         .path()
         .app_data_dir()
@@ -438,7 +444,7 @@ pub async fn remove_meliponary_attachment(
     app: AppHandle,
     pool: State<'_, SqlitePool>,
     attachment_id: String,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     let data_dir = app
         .path()
         .app_data_dir()

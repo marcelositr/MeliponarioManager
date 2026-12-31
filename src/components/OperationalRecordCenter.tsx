@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listAlerts } from "../lib/api";
 import {
   getBoxRecordCenter,
@@ -16,7 +16,15 @@ import type {
   ScheduledTask,
 } from "../lib/agenda-types";
 import type { Navigate, NavigationIntent } from "../lib/navigation";
-import { formatDateTimeBr } from "../lib/presentation";
+import {
+  alertTypeLabel,
+  boxStatusLabel,
+  colonyStatusLabel,
+  formatDateTimeBr,
+  priorityLabel,
+  severityLabel,
+  strengthLabel,
+} from "../lib/presentation";
 import type { Alert, InspectionPhoto, View } from "../types";
 import { MeliponaryFilesPanel } from "./MeliponaryFilesPanel";
 
@@ -28,36 +36,55 @@ export function ColonyOperationalCenter({ colonyId, onNavigate }: NavigateProps 
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [failedSections, setFailedSections] = useState<string[]>([]);
+  const loadSequence = useRef(0);
+  const loadedColonyId = useRef("");
 
-  useEffect(() => {
-    let cancelled = false;
-    setError("");
-    Promise.all([
+  // Partial load (audit finding 36): sections apply independently, failed
+  // ones are cleared and named in the banner, with retry.
+  const load = useCallback(async () => {
+    const sequence = ++loadSequence.current;
+    if (loadedColonyId.current !== colonyId) {
+      loadedColonyId.current = colonyId;
+      setCenter(null); setTasks([]); setAlerts([]); setFailedSections([]); setError("");
+    }
+    setLoading(true);
+    const [centerResult, tasksResult, alertsResult] = await Promise.allSettled([
       getColonyRecordCenter(colonyId),
       listTasks({ view: "pending", colonyId }),
       listAlerts(),
-    ]).then(([nextCenter, nextTasks, nextAlerts]) => {
-      if (cancelled) return;
-      setCenter(nextCenter);
-      setTasks(nextTasks);
-      setAlerts(nextAlerts.filter((item) => item.colonyId === colonyId));
-    }).catch(() => {
-      if (!cancelled) setError("Não foi possível carregar o centro operacional desta colônia.");
-    });
-    return () => { cancelled = true; };
+    ]);
+    if (sequence !== loadSequence.current) return;
+    const failed: string[] = [];
+    const failedLabels: string[] = [];
+    if (centerResult.status === "fulfilled") setCenter(centerResult.value);
+    else { setCenter(null); failed.push("center"); failedLabels.push("resumo da colônia"); }
+    if (tasksResult.status === "fulfilled") setTasks(tasksResult.value);
+    else { setTasks([]); failed.push("tasks"); failedLabels.push("Agenda pendente"); }
+    if (alertsResult.status === "fulfilled") setAlerts(alertsResult.value.filter((item) => item.colonyId === colonyId));
+    else { setAlerts([]); failed.push("alerts"); failedLabels.push("alertas"); }
+    setFailedSections(failed);
+    setError(failed.length > 0 ? `Não foi possível carregar: ${failedLabels.join(", ")}. O restante da ficha foi atualizado.` : "");
+    setLoading(false);
   }, [colonyId]);
 
-  if (error) return <div className="inline-notice" role="alert">{error}</div>;
-  if (!center) return <div className="empty-list" role="status">Carregando ficha operacional...</div>;
+  useEffect(() => {
+    void load();
+    return () => { loadSequence.current += 1; };
+  }, [load]);
+
+  if (!center && loading && !error) return <div className="empty-list" role="status" aria-busy="true">Carregando ficha operacional...</div>;
 
   return <div className="page-stack compact-stack">
-    <section className="panel">
+    {error && <div className="inline-notice" role="alert">{error} <button className="button-secondary" type="button" onClick={() => void load()} disabled={loading}>{loading ? "Tentando…" : "Tentar novamente"}</button></div>}
+    {center && <section className="panel">
       <div className="panel-heading"><h2>Centro operacional</h2><p>Resumo derivado dos registros atuais; cada fato continua pertencendo ao seu fluxo próprio.</p></div>
       <div className="summary-grid">
-        <Metric label="Situação" value={statusLabel(center.status)} />
+        <Metric label="Situação" value={colonyStatusLabel(center.status)} />
         <Metric label="Caixa atual" value={center.currentBoxCode || "Sem caixa"} />
         <Metric label="Última inspeção" value={center.latestInspectionAt ? formatDateTimeBr(center.latestInspectionAt) : "Sem inspeção"} />
-        <Metric label="Força observada" value={strengthLabel(center.latestStrength)} />
+        <Metric label="Força observada" value={strengthLabel(center.latestStrength, "Sem avaliação")} />
         <Metric label="Última alimentação" value={center.latestFeedingAt ? formatDateTimeBr(center.latestFeedingAt) : "Sem alimentação"} />
         <Metric label="Agenda" value={`${center.pendingTasks} pendente${center.pendingTasks === 1 ? "" : "s"} · ${center.overdueTasks} atrasada${center.overdueTasks === 1 ? "" : "s"}`} />
         <Metric label="Alertas atuais" value={String(center.currentAlerts)} />
@@ -70,9 +97,9 @@ export function ColonyOperationalCenter({ colonyId, onNavigate }: NavigateProps 
         <button className="button-secondary" type="button" onClick={() => navigate({ view: "history", colonyId })}>Histórico</button>
         <button className="button-secondary" type="button" onClick={() => navigate({ view: "movements", colonyId })}>Movimentações</button>
       </div>
-    </section>
-    <TaskPanel tasks={tasks} onNavigate={navigate} />
-    <AlertPanel alerts={alerts} onNavigate={navigate} />
+    </section>}
+    <TaskPanel tasks={tasks} onNavigate={navigate} unavailable={failedSections.includes("tasks")} />
+    <AlertPanel alerts={alerts} onNavigate={navigate} unavailable={failedSections.includes("alerts")} />
   </div>;
 }
 
@@ -83,32 +110,50 @@ export function BoxOperationalCenter({ boxId, onNavigate }: NavigateProps & { bo
   const [occupancies, setOccupancies] = useState<BoxOccupancyHistory[]>([]);
   const [photos, setPhotos] = useState<InspectionPhoto[]>([]);
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [failedSections, setFailedSections] = useState<string[]>([]);
+  const loadSequence = useRef(0);
+  const loadedBoxId = useRef("");
 
-  useEffect(() => {
-    let cancelled = false;
-    setError("");
-    Promise.all([
+  const load = useCallback(async () => {
+    const sequence = ++loadSequence.current;
+    if (loadedBoxId.current !== boxId) {
+      loadedBoxId.current = boxId;
+      setCenter(null); setTasks([]); setOccupancies([]); setPhotos([]); setFailedSections([]); setError("");
+    }
+    setLoading(true);
+    const [centerResult, tasksResult, occupanciesResult, photosResult] = await Promise.allSettled([
       getBoxRecordCenter(boxId),
       listTasks({ view: "pending", boxId }),
       listBoxOccupancies(boxId),
       listBoxContextPhotos(boxId),
-    ]).then(([nextCenter, nextTasks, nextOccupancies, nextPhotos]) => {
-      if (cancelled) return;
-      setCenter(nextCenter);
-      setTasks(nextTasks);
-      setOccupancies(nextOccupancies);
-      setPhotos(nextPhotos);
-    }).catch(() => {
-      if (!cancelled) setError("Não foi possível carregar o centro operacional desta caixa.");
-    });
-    return () => { cancelled = true; };
+    ]);
+    if (sequence !== loadSequence.current) return;
+    const failed: string[] = [];
+    const failedLabels: string[] = [];
+    if (centerResult.status === "fulfilled") setCenter(centerResult.value);
+    else { setCenter(null); failed.push("center"); failedLabels.push("resumo da caixa"); }
+    if (tasksResult.status === "fulfilled") setTasks(tasksResult.value);
+    else { setTasks([]); failed.push("tasks"); failedLabels.push("Agenda pendente"); }
+    if (occupanciesResult.status === "fulfilled") setOccupancies(occupanciesResult.value);
+    else { setOccupancies([]); failed.push("occupancies"); failedLabels.push("histórico de ocupação"); }
+    if (photosResult.status === "fulfilled") setPhotos(photosResult.value);
+    else { setPhotos([]); failed.push("photos"); failedLabels.push("fotos"); }
+    setFailedSections(failed);
+    setError(failed.length > 0 ? `Não foi possível carregar: ${failedLabels.join(", ")}. O restante da ficha foi atualizado.` : "");
+    setLoading(false);
   }, [boxId]);
 
-  if (error) return <div className="inline-notice" role="alert">{error}</div>;
-  if (!center) return <div className="empty-list" role="status">Carregando ficha operacional...</div>;
+  useEffect(() => {
+    void load();
+    return () => { loadSequence.current += 1; };
+  }, [load]);
+
+  if (!center && loading && !error) return <div className="empty-list" role="status" aria-busy="true">Carregando ficha operacional...</div>;
 
   return <div className="page-stack compact-stack">
-    <section className="panel">
+    {error && <div className="inline-notice" role="alert">{error} <button className="button-secondary" type="button" onClick={() => void load()} disabled={loading}>{loading ? "Tentando…" : "Tentar novamente"}</button></div>}
+    {center && <section className="panel">
       <div className="panel-heading"><h2>Centro operacional</h2><p>A caixa mantém identidade física própria, separada das colônias que a ocuparam.</p></div>
       <div className="summary-grid">
         <Metric label="Estado físico" value={boxStatusLabel(center.status)} />
@@ -117,22 +162,22 @@ export function BoxOperationalCenter({ boxId, onNavigate }: NavigateProps & { bo
         <Metric label="Manutenções" value={String(center.maintenanceRecords)} />
         <Metric label="Tarefas pendentes" value={String(center.pendingTasks)} />
         <Metric label="Próxima manutenção" value={center.nextMaintenanceAt ? formatDateTimeBr(center.nextMaintenanceAt) : "Não agendada"} />
-        <Metric label="Fotos no contexto da caixa" value={String(photos.length)} />
+        <Metric label="Fotos no contexto da caixa" value={failedSections.includes("photos") ? "—" : String(photos.length)} />
       </div>
       <div className="workspace-actions">
         <button type="button" onClick={() => navigate({ view: "agenda", boxId })}>Abrir Agenda</button>
         <button className="button-secondary" type="button" onClick={() => navigate({ view: "assets", boxId })}>Manutenção</button>
         <button className="button-secondary" type="button" onClick={() => navigate({ view: "boxes", boxId })}>Esta caixa</button>
       </div>
-    </section>
-    <TaskPanel tasks={tasks} onNavigate={navigate} />
+    </section>}
+    <TaskPanel tasks={tasks} onNavigate={navigate} unavailable={failedSections.includes("tasks")} />
     <section className="panel wide-list">
       <div className="panel-heading"><h2>Histórico de ocupação</h2><p>Intervalos preservados de colônia ↔ caixa.</p></div>
-      {occupancies.length === 0 ? <div className="empty-list">Esta caixa ainda não possui ocupações registradas.</div> : <div className="table-wrap"><table className="data-table"><thead><tr><th>Colônia</th><th>Início</th><th>Fim</th><th>Motivo</th><th>Estado</th></tr></thead><tbody>{occupancies.map((item) => <tr key={item.id}><td><strong>{item.colonyCode}</strong></td><td>{formatDateTimeBr(item.startedAt)}</td><td>{item.endedAt ? formatDateTimeBr(item.endedAt) : "Atual"}</td><td>{item.reason || "—"}</td><td>{item.correctedAt ? "Corrigido" : "Original"}</td></tr>)}</tbody></table></div>}
+      {failedSections.includes("occupancies") ? <div className="inline-notice" role="alert">Não foi possível carregar o histórico de ocupação.</div> : occupancies.length === 0 ? <div className="empty-list">Esta caixa ainda não possui ocupações registradas.</div> : <div className="table-wrap"><table className="data-table"><thead><tr><th scope="col">Colônia</th><th scope="col">Início</th><th scope="col">Fim</th><th scope="col">Motivo</th><th scope="col">Estado</th></tr></thead><tbody>{occupancies.map((item) => <tr key={item.id}><td><strong>{item.colonyCode}</strong></td><td>{formatDateTimeBr(item.startedAt)}</td><td>{item.endedAt ? formatDateTimeBr(item.endedAt) : "Atual"}</td><td>{item.reason || "—"}</td><td>{item.correctedAt ? "Corrigido" : "Original"}</td></tr>)}</tbody></table></div>}
     </section>
     <section className="panel">
       <div className="panel-heading"><h2>Fotos no contexto histórico</h2><p>Fotos pertencem às inspeções; esta ficha apenas projeta aquelas feitas enquanto a caixa era o contexto físico.</p></div>
-      {photos.length === 0 ? <div className="empty-list">Nenhuma foto associada ao contexto histórico desta caixa.</div> : <div className="record-list">{photos.slice(0, 6).map((photo) => <article className="record-card" key={photo.id}><div className="record-title-row"><div><strong>{photo.originalName}</strong><span>{photo.colonyCode} · {formatDateTimeBr(photo.capturedAt)}</span></div></div>{photo.notes && <p>{photo.notes}</p>}</article>)}</div>}
+      {failedSections.includes("photos") ? <div className="inline-notice" role="alert">Não foi possível carregar as fotos.</div> : photos.length === 0 ? <div className="empty-list">Nenhuma foto associada ao contexto histórico desta caixa.</div> : <div className="record-list">{photos.slice(0, 6).map((photo) => <article className="record-card" key={photo.id}><div className="record-title-row"><div><strong>{photo.originalName}</strong><span>{photo.colonyCode} · {formatDateTimeBr(photo.capturedAt)}</span></div></div>{photo.notes && <p>{photo.notes}</p>}</article>)}</div>}
     </section>
   </div>;
 }
@@ -143,30 +188,47 @@ export function MeliponaryOperationalCenter({ meliponaryId, onNavigate }: Naviga
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [failedSections, setFailedSections] = useState<string[]>([]);
+  const loadSequence = useRef(0);
+  const loadedMeliponaryId = useRef("");
 
-  useEffect(() => {
-    let cancelled = false;
-    setError("");
-    Promise.all([
+  const load = useCallback(async () => {
+    const sequence = ++loadSequence.current;
+    if (loadedMeliponaryId.current !== meliponaryId) {
+      loadedMeliponaryId.current = meliponaryId;
+      setCenter(null); setTasks([]); setAlerts([]); setFailedSections([]); setError("");
+    }
+    setLoading(true);
+    const [centerResult, tasksResult, alertsResult] = await Promise.allSettled([
       getMeliponaryRecordCenter(meliponaryId),
       listTasks({ view: "pending", meliponaryId }),
       listAlerts(),
-    ]).then(([nextCenter, nextTasks, nextAlerts]) => {
-      if (cancelled) return;
-      setCenter(nextCenter);
-      setTasks(nextTasks);
-      setAlerts(nextAlerts.filter((item) => item.meliponaryId === meliponaryId));
-    }).catch(() => {
-      if (!cancelled) setError("Não foi possível carregar o centro operacional deste meliponário.");
-    });
-    return () => { cancelled = true; };
+    ]);
+    if (sequence !== loadSequence.current) return;
+    const failed: string[] = [];
+    const failedLabels: string[] = [];
+    if (centerResult.status === "fulfilled") setCenter(centerResult.value);
+    else { setCenter(null); failed.push("center"); failedLabels.push("resumo do meliponário"); }
+    if (tasksResult.status === "fulfilled") setTasks(tasksResult.value);
+    else { setTasks([]); failed.push("tasks"); failedLabels.push("Agenda pendente"); }
+    if (alertsResult.status === "fulfilled") setAlerts(alertsResult.value.filter((item) => item.meliponaryId === meliponaryId));
+    else { setAlerts([]); failed.push("alerts"); failedLabels.push("alertas"); }
+    setFailedSections(failed);
+    setError(failed.length > 0 ? `Não foi possível carregar: ${failedLabels.join(", ")}. O restante da ficha foi atualizado.` : "");
+    setLoading(false);
   }, [meliponaryId]);
 
-  if (error) return <div className="inline-notice" role="alert">{error}</div>;
-  if (!center) return <div className="empty-list" role="status">Carregando ficha operacional...</div>;
+  useEffect(() => {
+    void load();
+    return () => { loadSequence.current += 1; };
+  }, [load]);
+
+  if (!center && loading && !error) return <div className="empty-list" role="status" aria-busy="true">Carregando ficha operacional...</div>;
 
   return <div className="page-stack compact-stack">
-    <section className="panel">
+    {error && <div className="inline-notice" role="alert">{error} <button className="button-secondary" type="button" onClick={() => void load()} disabled={loading}>{loading ? "Tentando…" : "Tentar novamente"}</button></div>}
+    {center && <section className="panel">
       <div className="panel-heading"><h2>Centro operacional</h2><p>Leitura consolidada da unidade, sem criar um segundo estado para plantel, Agenda ou alertas.</p></div>
       <div className="summary-grid">
         <Metric label="Colônias" value={String(center.colonies)} />
@@ -182,25 +244,25 @@ export function MeliponaryOperationalCenter({ meliponaryId, onNavigate }: Naviga
         <button className="button-secondary" type="button" onClick={() => navigate({ view: "colonies", meliponaryId })}>Colônias</button>
         <button className="button-secondary" type="button" onClick={() => navigate({ view: "boxes", meliponaryId })}>Caixas</button>
       </div>
-    </section>
+    </section>}
     <MeliponaryFilesPanel meliponaryId={meliponaryId} />
-    <TaskPanel tasks={tasks} onNavigate={navigate} />
-    <AlertPanel alerts={alerts} onNavigate={navigate} />
+    <TaskPanel tasks={tasks} onNavigate={navigate} unavailable={failedSections.includes("tasks")} />
+    <AlertPanel alerts={alerts} onNavigate={navigate} unavailable={failedSections.includes("alerts")} />
   </div>;
 }
 
-function TaskPanel({ tasks, onNavigate }: { tasks: ScheduledTask[]; onNavigate: Navigate }) {
+function TaskPanel({ tasks, onNavigate, unavailable = false }: { tasks: ScheduledTask[]; onNavigate: Navigate; unavailable?: boolean }) {
   return <section className="panel wide-list">
     <div className="panel-heading"><h2>Agenda pendente</h2><p>Compromissos são planos operacionais; fatos realizados permanecem nos registros próprios.</p></div>
-    {tasks.length === 0 ? <div className="empty-list">Nenhum compromisso pendente neste contexto.</div> : <div className="table-wrap"><table className="data-table"><thead><tr><th>Quando</th><th>Tarefa</th><th>Tipo</th><th>Prioridade</th><th>Ação</th></tr></thead><tbody>{tasks.slice(0, 6).map((task) => <tr key={task.id} className={task.overdue ? "attention-row" : undefined}><td>{formatDateTimeBr(task.scheduledFor)}</td><td><strong>{task.title}</strong></td><td>{taskTypeLabel(task.taskType)}</td><td>{priorityLabel(task.priority)}</td><td><button className="button-secondary" type="button" onClick={() => onNavigate({ view: "agenda", taskId: task.id, colonyId: task.colonyId, boxId: task.boxId, meliponaryId: task.meliponaryId })}>Abrir</button></td></tr>)}</tbody></table></div>}
+    {unavailable ? <div className="inline-notice" role="alert">Não foi possível carregar a Agenda pendente.</div> : tasks.length === 0 ? <div className="empty-list">Nenhum compromisso pendente neste contexto.</div> : <div className="table-wrap"><table className="data-table"><thead><tr><th scope="col">Quando</th><th scope="col">Tarefa</th><th scope="col">Tipo</th><th scope="col">Prioridade</th><th scope="col">Ação</th></tr></thead><tbody>{tasks.slice(0, 6).map((task) => <tr key={task.id} className={task.overdue ? "attention-row" : undefined}><td>{formatDateTimeBr(task.scheduledFor)}</td><td><strong>{task.title}</strong></td><td>{taskTypeLabel(task.taskType)}</td><td>{priorityLabel(task.priority)}</td><td><button className="button-secondary" type="button" onClick={() => onNavigate({ view: "agenda", taskId: task.id, colonyId: task.colonyId, boxId: task.boxId, meliponaryId: task.meliponaryId })}>Abrir</button></td></tr>)}</tbody></table></div>}
     <div className="form-actions"><button className="button-secondary" type="button" onClick={() => onNavigate(tasks[0] ? { view: "agenda", colonyId: tasks[0].colonyId, boxId: tasks[0].boxId, meliponaryId: tasks[0].meliponaryId } : "agenda")}>Gerenciar na Agenda</button></div>
   </section>;
 }
 
-function AlertPanel({ alerts, onNavigate }: { alerts: Alert[]; onNavigate: Navigate }) {
+function AlertPanel({ alerts, onNavigate, unavailable = false }: { alerts: Alert[]; onNavigate: Navigate; unavailable?: boolean }) {
   return <section className="panel">
     <div className="panel-heading"><h2>Alertas atuais</h2><p>Pendências derivadas do estado operacional e dos compromissos vencidos.</p></div>
-    {alerts.length === 0 ? <div className="empty-list">Nenhum alerta atual neste contexto.</div> : <div className="record-list">{alerts.slice(0, 5).map((alert) => <article className="record-card" key={alert.alertKey}><div className="record-title-row"><div><strong>{alert.title}</strong><span>{alert.dueAt ? formatDateTimeBr(alert.dueAt) : alertTypeLabel(alert.alertType)}</span></div><span className={`badge severity-${alert.severity}`}>{severityLabel(alert.severity)}</span></div>{alert.details && <p>{alert.details}</p>}<div className="form-actions"><button className="button-secondary" type="button" onClick={() => onNavigate(alert.taskId ? { view: "agenda", taskId: alert.taskId, colonyId: alert.colonyId, boxId: alert.boxId, meliponaryId: alert.meliponaryId } : recommendedIntent(alert))}>{alert.taskId ? "Abrir tarefa" : "Resolver"}</button></div></article>)}</div>}
+    {unavailable ? <div className="inline-notice" role="alert">Não foi possível carregar os alertas.</div> : alerts.length === 0 ? <div className="empty-list">Nenhum alerta atual neste contexto.</div> : <div className="record-list">{alerts.slice(0, 5).map((alert) => <article className="record-card" key={alert.alertKey}><div className="record-title-row"><div><strong>{alert.title}</strong><span>{alert.dueAt ? formatDateTimeBr(alert.dueAt) : alertTypeLabel(alert.alertType)}</span></div><span className={`badge severity-${alert.severity}`}>{severityLabel(alert.severity)}</span></div>{alert.details && <p>{alert.details}</p>}<div className="form-actions"><button className="button-secondary" type="button" onClick={() => onNavigate(alert.taskId ? { view: "agenda", taskId: alert.taskId, colonyId: alert.colonyId, boxId: alert.boxId, meliponaryId: alert.meliponaryId } : recommendedIntent(alert))}>{alert.taskId ? "Abrir tarefa" : "Resolver"}</button></div></article>)}</div>}
     <div className="form-actions"><button className="button-secondary" type="button" onClick={() => onNavigate("alerts")}>Abrir central de alertas</button></div>
   </section>;
 }
@@ -213,10 +275,4 @@ function recommendedIntent(alert: Alert): NavigationIntent {
   const view: View = alert.recommendedAction === "register_feeding" ? "feeding" : alert.recommendedAction === "register_maintenance" ? "assets" : "inspections";
   return { view, colonyId: alert.colonyId, boxId: alert.boxId, meliponaryId: alert.meliponaryId, action: "create" };
 }
-function statusLabel(value: string) { const labels: Record<string, string> = { active: "Ativa", weak: "Fraca (legado)", recovering: "Em recuperação (legado)", inactive: "Inativa", lost: "Perdida", transferred: "Transferida" }; return labels[value] || value; }
-function boxStatusLabel(value: string) { const labels: Record<string, string> = { active: "Ativa", maintenance: "Manutenção", retired: "Aposentada" }; return labels[value] || value; }
-function strengthLabel(value?: string | null) { const labels: Record<string, string> = { strong: "Forte", medium: "Média", weak: "Fraca", unknown: "Sem avaliação" }; return value ? labels[value] || value : "Sem avaliação"; }
 function taskTypeLabel(value: string) { const labels: Record<string, string> = { inspection: "Inspeção", feeding: "Alimentação", maintenance: "Manutenção", generic: "Geral" }; return labels[value] || value; }
-function priorityLabel(value: string) { return value === "critical" ? "Crítica" : value === "attention" ? "Atenção" : "Normal"; }
-function severityLabel(value: string) { return value === "critical" ? "Crítico" : value === "attention" ? "Atenção" : "Informativo"; }
-function alertTypeLabel(value: string) { const labels: Record<string, string> = { inspection_due: "Inspeção pendente", feeding_due: "Alimentação pendente", maintenance_due: "Manutenção pendente", weak_colony: "Colônia fraca" }; return labels[value] || value; }

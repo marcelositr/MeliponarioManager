@@ -1,6 +1,7 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { useEffect, useMemo, useState } from "react";
 import { Dialog } from "./components/Dialog";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Icon } from "./components/Icon";
 import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
@@ -8,7 +9,7 @@ import { TopMenu } from "./components/TopMenu";
 import { WorkspaceRouter } from "./components/WorkspaceRouter";
 import { useAppData } from "./hooks/useAppData";
 import { reconcileManualMeliponaryChange, toNavigationIntent, type Navigate, type NavigationIntent, type View } from "./lib/navigation";
-import { normalizeActiveMeliponary, normalizeTheme, readSidebarCollapsed, resolveTheme, UI_STORAGE, type ThemeMode } from "./lib/ui-preferences";
+import { normalizeActiveMeliponary, normalizeTheme, readSidebarCollapsed, readUiPreference, resolveTheme, UI_STORAGE, writeUiPreference, type ThemeMode } from "./lib/ui-preferences";
 
 const COMPACT_VIEWPORT_WIDTH = 900;
 
@@ -21,12 +22,12 @@ function App() {
   const [activeView, setActiveView] = useState<View>("dashboard");
   const [navigationIntent, setNavigationIntent] = useState<NavigationIntent>({ view: "dashboard" });
   const [appVersion, setAppVersion] = useState("...");
-  const [theme, setTheme] = useState<ThemeMode>(() => normalizeTheme(localStorage.getItem(UI_STORAGE.theme)));
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readSidebarCollapsed(localStorage.getItem(UI_STORAGE.sidebarCollapsed)));
+  const [theme, setTheme] = useState<ThemeMode>(() => normalizeTheme(readUiPreference(UI_STORAGE.theme)));
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readSidebarCollapsed(readUiPreference(UI_STORAGE.sidebarCollapsed)));
   const [compactViewport, setCompactViewport] = useState(false);
   const [compactSidebarOverride, setCompactSidebarOverride] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [activeMeliponaryId, setActiveMeliponaryId] = useState(() => localStorage.getItem(UI_STORAGE.activeMeliponary) || "all");
+  const [activeMeliponaryId, setActiveMeliponaryId] = useState(() => readUiPreference(UI_STORAGE.activeMeliponary) || "all");
   const [aboutOpen, setAboutOpen] = useState(false);
 
   useEffect(() => { getVersion().then(setAppVersion).catch(() => setAppVersion("dev")); }, []);
@@ -36,7 +37,7 @@ function App() {
     const apply = () => { document.documentElement.dataset.theme = resolveTheme(theme, media.matches); };
     apply();
     media.addEventListener("change", apply);
-    localStorage.setItem(UI_STORAGE.theme, theme);
+    writeUiPreference(UI_STORAGE.theme, theme);
     return () => media.removeEventListener("change", apply);
   }, [theme]);
 
@@ -65,14 +66,14 @@ function App() {
     if (effectiveCollapsed) {
       if (sidebarCollapsed) {
         setSidebarCollapsed(false);
-        localStorage.setItem(UI_STORAGE.sidebarCollapsed, "0");
+        writeUiPreference(UI_STORAGE.sidebarCollapsed, "0");
       }
       if (compactViewport) setCompactSidebarOverride(true);
       return;
     }
 
     setSidebarCollapsed(true);
-    localStorage.setItem(UI_STORAGE.sidebarCollapsed, "1");
+    writeUiPreference(UI_STORAGE.sidebarCollapsed, "1");
     setCompactSidebarOverride(false);
   }
 
@@ -91,7 +92,7 @@ function App() {
 
   function changeMeliponary(value: string, source: "manual" | "navigation" = "manual") {
     setActiveMeliponaryId(value);
-    localStorage.setItem(UI_STORAGE.activeMeliponary, value);
+    writeUiPreference(UI_STORAGE.activeMeliponary, value);
     if (source === "manual") {
       setNavigationIntent((current) => reconcileManualMeliponaryChange(current));
     }
@@ -119,7 +120,7 @@ function App() {
           </div>
         </header>
         {feedback && <div className={`feedback-banner ${feedback.kind}`} role={feedback.kind === "error" ? "alert" : "status"}><span>{feedback.text}</span><button className="icon-button" type="button" onClick={() => setFeedback(null)} aria-label="Fechar aviso"><Icon name="close" /></button></div>}
-        <div className="workspace-content"><WorkspaceRouter activeView={activeView} navigationIntent={navigationIntent} activeMeliponaryId={scopedMeliponaryId} data={data} stats={stats} busy={busy} actions={actions} recordStateMap={recordStateMap} onNavigate={navigate} /></div>
+        <div className="workspace-content"><ErrorBoundary resetKey={activeView}><WorkspaceRouter activeView={activeView} navigationIntent={navigationIntent} activeMeliponaryId={scopedMeliponaryId} data={data} stats={stats} busy={busy} actions={actions} recordStateMap={recordStateMap} onNavigate={navigate} /></ErrorBoundary></div>
       </main>
     </div>
     <StatusBar connectionStatus={connectionStatus} activeMeliponaryLabel={activeMeliponaryLabel} appVersion={appVersion} />

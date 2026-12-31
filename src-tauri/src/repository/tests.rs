@@ -15,6 +15,34 @@ fn database_error_display_is_safe_for_ipc() {
 }
 
 #[test]
+fn ipc_error_carries_stable_code_and_public_message() {
+    let validation = IpcError::from(AppError::Validation("Valor inválido.".to_owned()));
+    assert_eq!(validation.code, "validation");
+    assert_eq!(validation.message, "Valor inválido.");
+
+    let not_found = IpcError::from(AppError::NotFound("Registro não encontrado.".to_owned()));
+    assert_eq!(not_found.code, "not_found");
+    assert_eq!(not_found.message, "Registro não encontrado.");
+
+    // Driver detail never crosses the IPC boundary.
+    let database = IpcError::from(AppError::Database(sqlx::Error::RowNotFound));
+    assert_eq!(database.code, "database");
+    assert_eq!(
+        database.message,
+        "Não foi possível acessar os dados locais."
+    );
+
+    let operation = IpcError::from("Não foi possível gravar o arquivo.".to_owned());
+    assert_eq!(operation.code, "operation");
+
+    let legacy =
+        IpcError::from("LEGACY_CONFIRMATION_REQUIRED: este backup não possui manifest.".to_owned());
+    assert_eq!(legacy.code, "legacy_confirmation_required");
+    assert_eq!(legacy.message, "este backup não possui manifest.");
+    assert!(!legacy.message.contains("LEGACY_CONFIRMATION_REQUIRED"));
+}
+
+#[test]
 fn domain_error_display_preserves_user_facing_messages() {
     assert_eq!(
         AppError::Validation("Valor inválido.".to_owned()).to_string(),

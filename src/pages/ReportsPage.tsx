@@ -23,6 +23,9 @@ import type { Colony, Meliponary, Species } from "../types";
 import { AgendaView, ColonyView, CostView, MeliponaryView, OperationalView, ProductionView } from "./reports/ReportViews";
 
 type ReportKind = "operational" | "production" | "costs" | "agenda" | "colony" | "meliponary";
+// Frozen snapshot of the filters that produced the displayed result; the CSV
+// export reads this, never the (possibly edited) current filters.
+type GeneratedReport = { kind: ReportKind; filter: ReportFilter; colonyId: string; speciesId: string; productType: string; includeAudit: boolean };
 type Props = { meliponaries: Meliponary[]; colonies: Colony[]; species: Species[]; activeMeliponaryId: string; navigationIntent: NavigationIntent };
 
 const reportOptions: Array<[ReportKind, string]> = [
@@ -51,7 +54,11 @@ export function ReportsPage({ meliponaries, colonies, species, activeMeliponaryI
   const [agenda, setAgenda] = useState<AgendaReport | null>(null);
   const [colony, setColony] = useState<ColonyReport | null>(null);
   const [meliponary, setMeliponary] = useState<MeliponaryReport | null>(null);
+  const [generated, setGenerated] = useState<GeneratedReport | null>(null);
   const reportTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const generateSequence = useRef(0);
+  const exportInFlight = useRef(false);
+  const generateInFlight = useRef(false);
 
   useEffect(() => {
     setFilter((current) => ({ ...current, meliponaryId: activeMeliponaryId || undefined }));
@@ -65,32 +72,57 @@ export function ReportsPage({ meliponaries, colonies, species, activeMeliponaryI
 
   const scopedColonies = filter.meliponaryId ? colonies.filter((item) => item.meliponaryId === filter.meliponaryId) : colonies;
   const hasResult = Boolean(operational || production || costs || agenda || colony || meliponary);
+  const invalidPeriod = Boolean(filter.startDate && filter.endDate && filter.startDate > filter.endDate);
+  const filtersChangedSinceGenerate = Boolean(generated && hasResult && (
+    generated.kind !== kind
+    || generated.filter.startDate !== filter.startDate
+    || generated.filter.endDate !== filter.endDate
+    || (generated.filter.meliponaryId || "") !== (filter.meliponaryId || "")
+    || generated.colonyId !== colonyId
+    || generated.speciesId !== speciesId
+    || generated.productType !== productType
+    || generated.includeAudit !== includeAudit
+  ));
 
   async function generate() {
-    if (busy) return;
+    if (busy || generateInFlight.current) return;
+    if (!filter.startDate || !filter.endDate) {
+      setFeedback({ kind: "error", text: "Informe a data inicial e a data final do relatório." });
+      return;
+    }
+    if (filter.startDate > filter.endDate) {
+      setFeedback({ kind: "error", text: "A data inicial não pode ser posterior à data final." });
+      return;
+    }
+    const snapshot: GeneratedReport = { kind, filter: { ...filter }, colonyId, speciesId, productType, includeAudit };
+    const sequence = ++generateSequence.current;
+    generateInFlight.current = true;
     setBusy(true); setFeedback(null); clearResults();
     try {
-      if (kind === "operational") setOperational(await getOperationalReport(filter));
-      else if (kind === "production") setProduction(await getProductionReport({ filter, speciesId: speciesId || undefined, colonyId: colonyId || undefined, productType: productType || undefined }));
-      else if (kind === "costs") setCosts(await getCostReport(filter));
-      else if (kind === "agenda") setAgenda(await getAgendaReport(filter));
-      else if (kind === "colony") {
-        if (!colonyId) throw new Error("Selecione uma colônia para gerar o histórico.");
-        setColony(await getColonyReport({ filter, colonyId, includeAudit }));
+      if (snapshot.kind === "operational") { const report = await getOperationalReport(snapshot.filter); if (sequence === generateSequence.current) setOperational(report); }
+      else if (snapshot.kind === "production") { const report = await getProductionReport({ filter: snapshot.filter, speciesId: snapshot.speciesId || undefined, colonyId: snapshot.colonyId || undefined, productType: snapshot.productType || undefined }); if (sequence === generateSequence.current) setProduction(report); }
+      else if (snapshot.kind === "costs") { const report = await getCostReport(snapshot.filter); if (sequence === generateSequence.current) setCosts(report); }
+      else if (snapshot.kind === "agenda") { const report = await getAgendaReport(snapshot.filter); if (sequence === generateSequence.current) setAgenda(report); }
+      else if (snapshot.kind === "colony") {
+        if (!snapshot.colonyId) throw new Error("Selecione uma colônia para gerar o histórico.");
+        const report = await getColonyReport({ filter: snapshot.filter, colonyId: snapshot.colonyId, includeAudit: snapshot.includeAudit });
+        if (sequence === generateSequence.current) setColony(report);
       } else {
-        if (!filter.meliponaryId) throw new Error("Selecione um meliponário para gerar este relatório.");
-        setMeliponary(await getMeliponaryReport(filter));
+        if (!snapshot.filter.meliponaryId) throw new Error("Selecione um meliponário para gerar este relatório.");
+        const report = await getMeliponaryReport(snapshot.filter);
+        if (sequence === generateSequence.current) setMeliponary(report);
       }
+      if (sequence === generateSequence.current) setGenerated(snapshot);
     } catch (error) {
-      setFeedback({ kind: "error", text: publicError(error, "Não foi possível gerar o relatório.") });
-    } finally { setBusy(false); }
+      if (sequence === generateSequence.current) setFeedback({ kind: "error", text: publicError(error, "Não foi possível gerar o relatório.") });
+    } finally { generateInFlight.current = false; setBusy(false); }
   }
 
   function clearResults() {
-    setOperational(null); setProduction(null); setCosts(null); setAgenda(null); setColony(null); setMeliponary(null);
+    setOperational(null); setProduction(null); setCosts(null); setAgenda(null); setColony(null); setMeliponary(null); setGenerated(null);
   }
 
-  function changeKind(next: ReportKind) { setKind(next); setFeedback(null); clearResults(); }
+  function changeKind(next: ReportKind) { generateSequence.current += 1; setKind(next); setFeedback(null); clearResults(); }
 
   function handleReportTabKey(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const nextIndex = nextReportTabIndex(index, event.key, reportOptions.length);
@@ -101,21 +133,23 @@ export function ReportsPage({ meliponaries, colonies, species, activeMeliponaryI
   }
 
   async function exportCsv() {
-    if (exporting || !["production", "agenda", "colony", "costs"].includes(kind)) return;
-    const colonyCode = colonies.find((item) => item.id === colonyId)?.code;
-    const target = await save({
-      title: "Exportar relatório CSV",
-      defaultPath: reportFilename(kind === "costs" ? "custos-manutencao" : kind, filter.startDate, filter.endDate, kind === "colony" ? colonyCode : undefined),
-      filters: [{ name: "CSV", extensions: ["csv"] }],
-    });
-    if (typeof target !== "string") return;
+    if (exporting || exportInFlight.current || !generated || !["production", "agenda", "colony", "costs"].includes(generated.kind)) return;
+    const snapshot = generated;
+    exportInFlight.current = true;
     setExporting(true); setFeedback(null);
     try {
-      const result = await exportReportCsv({ kind: kind as "production" | "agenda" | "colony" | "costs", path: target, filter, colonyId: colonyId || undefined, includeAudit, speciesId: speciesId || undefined, productType: productType || undefined });
+      const colonyCode = colonies.find((item) => item.id === snapshot.colonyId)?.code;
+      const target = await save({
+        title: "Exportar relatório CSV",
+        defaultPath: reportFilename(snapshot.kind === "costs" ? "custos-manutencao" : snapshot.kind, snapshot.filter.startDate, snapshot.filter.endDate, snapshot.kind === "colony" ? colonyCode : undefined),
+        filters: [{ name: "CSV", extensions: ["csv"] }],
+      });
+      if (typeof target !== "string") return;
+      const result = await exportReportCsv({ kind: snapshot.kind as "production" | "agenda" | "colony" | "costs", path: target, filter: snapshot.filter, colonyId: snapshot.colonyId || undefined, includeAudit: snapshot.includeAudit, speciesId: snapshot.speciesId || undefined, productType: snapshot.productType || undefined });
       setFeedback({ kind: "success", text: `CSV exportado com ${result.rowCount} registro(s).` });
     } catch (error) {
       setFeedback({ kind: "error", text: publicError(error, "Não foi possível exportar o CSV.") });
-    } finally { setExporting(false); }
+    } finally { exportInFlight.current = false; setExporting(false); }
   }
 
   return <div className="page-stack reports-page">
@@ -131,7 +165,9 @@ export function ReportsPage({ meliponaries, colonies, species, activeMeliponaryI
         {kind === "production" && <><label className="field"><span>Espécie</span><select value={speciesId} onChange={(event) => setSpeciesId(event.target.value)}><option value="">Todas as espécies</option>{species.map((item) => <option value={item.id} key={item.id}>{item.commonName}</option>)}</select></label><label className="field"><span>Produto</span><select value={productType} onChange={(event) => setProductType(event.target.value)}><option value="">Todos os produtos</option><option value="honey">Mel</option><option value="pollen">Pólen</option><option value="propolis">Própolis</option><option value="wax">Cera</option><option value="cerumen">Cerume</option><option value="other">Outro</option></select></label></>}
         {kind === "colony" && <label className="check-field report-audit-toggle"><input type="checkbox" checked={includeAudit} onChange={(event) => setIncludeAudit(event.target.checked)} /><span>Histórico completo / auditoria</span></label>}
       </div>
-      <div className="workspace-actions"><button type="button" onClick={() => void generate()} disabled={busy || !filter.startDate || !filter.endDate || (kind === "colony" && !colonyId) || (kind === "meliponary" && !filter.meliponaryId)}>{busy ? "Gerando…" : "Gerar relatório"}</button>{hasResult && ["production", "agenda", "colony", "costs"].includes(kind) && <button type="button" className="button-secondary" onClick={() => void exportCsv()} disabled={busy || exporting}>{exporting ? "Exportando…" : "Exportar CSV…"}</button>}{hasResult && <button type="button" className="button-secondary" onClick={() => window.print()} disabled={busy || exporting}>Imprimir…</button>}</div>
+      {invalidPeriod && <div className="inline-notice" role="alert">A data inicial não pode ser posterior à data final.</div>}
+      {filtersChangedSinceGenerate && <div className="inline-notice" role="status">Os filtros foram alterados depois da geração. O resultado exibido, a impressão e o CSV correspondem aos filtros do relatório gerado; gere novamente para aplicar os novos filtros.</div>}
+      <div className="workspace-actions"><button type="button" onClick={() => void generate()} disabled={busy || exporting || invalidPeriod || !filter.startDate || !filter.endDate || (kind === "colony" && !colonyId) || (kind === "meliponary" && !filter.meliponaryId)}>{busy ? "Gerando…" : "Gerar relatório"}</button>{hasResult && ["production", "agenda", "colony", "costs"].includes(kind) && <button type="button" className="button-secondary" onClick={() => void exportCsv()} disabled={busy || exporting}>{exporting ? "Exportando…" : "Exportar CSV…"}</button>}{hasResult && <button type="button" className="button-secondary" onClick={() => window.print()} disabled={busy || exporting}>Imprimir…</button>}</div>
     </section>
 
     {feedback && <div className={`feedback-banner ${feedback.kind} report-no-print`} role={feedback.kind === "error" ? "alert" : "status"}>{feedback.text}</div>}

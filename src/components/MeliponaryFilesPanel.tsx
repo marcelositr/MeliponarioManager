@@ -27,6 +27,7 @@ export function MeliponaryFilesPanel({ meliponaryId }: { meliponaryId: string })
   const [notes, setNotes] = useState("");
   const [removing, setRemoving] = useState<ManagedAttachment | null>(null);
   const fileRequests = useRef(createLatestRequestController());
+  const attachInFlight = useRef(false);
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -50,12 +51,13 @@ export function MeliponaryFilesPanel({ meliponaryId }: { meliponaryId: string })
   }, [reload]);
 
   async function attachFile() {
-    if (busy) return;
-    const selected = await open({ multiple: false, directory: false, title: "Anexar arquivo ao meliponário" });
-    if (typeof selected !== "string") return;
+    if (busy || attachInFlight.current) return;
+    attachInFlight.current = true;
     setBusy(true);
     setFeedback(null);
     try {
+      const selected = await open({ multiple: false, directory: false, title: "Anexar arquivo ao meliponário" });
+      if (typeof selected !== "string") return;
       await importMeliponaryAttachment({ meliponaryId, sourcePath: selected });
       const refresh = await reload();
       if (refresh === "success") {
@@ -66,6 +68,7 @@ export function MeliponaryFilesPanel({ meliponaryId }: { meliponaryId: string })
     } catch (error) {
       setFeedback({ kind: "error", text: publicError(error, "Não foi possível anexar o arquivo.") });
     } finally {
+      attachInFlight.current = false;
       setBusy(false);
     }
   }
@@ -135,7 +138,7 @@ export function MeliponaryFilesPanel({ meliponaryId }: { meliponaryId: string })
     </div>
 
     {feedback && <div className={`feedback-banner ${feedback.kind}`} role={feedback.kind === "error" ? "alert" : "status"}>{feedback.text}</div>}
-    {loading ? <div className="empty-list" role="status">Carregando arquivos…</div> : items.length === 0 ? <div className="empty-list">Nenhum arquivo anexado a este meliponário.</div> : <div className="table-wrap"><table className="data-table managed-files-table"><thead><tr><th>Arquivo</th><th>Tipo</th><th>Tamanho</th><th>Incluído em</th><th>Descrição</th><th><span className="sr-only">Ações</span></th></tr></thead><tbody>{items.map((item) => <tr key={item.id} className={!item.fileExists ? "attention-row" : undefined}><td><strong>{item.originalName}</strong>{!item.fileExists && <span className="file-missing-label">Arquivo não encontrado</span>}</td><td>{fileTypeLabel(item)}</td><td>{formatFileSize(item.byteSize)}</td><td>{formatDateTimeBr(item.createdAt)}</td><td>{item.description || "—"}</td><td><RecordActions onOpen={item.fileExists ? () => void runFileAction("open", item) : undefined} secondary={[{ label: "Mostrar no local", onClick: () => void runFileAction("reveal", item), disabled: !item.fileExists }, { label: "Editar descrição…", onClick: () => beginEdit(item) }, { label: "Remover…", onClick: () => setRemoving(item), danger: true }]} busy={busy} /></td></tr>)}</tbody></table></div>}
+    {loading ? <div className="empty-list" role="status" aria-busy="true">Carregando arquivos…</div> : items.length === 0 ? <div className="empty-list">Nenhum arquivo anexado a este meliponário.</div> : <div className="table-wrap"><table className="data-table managed-files-table"><thead><tr><th scope="col">Arquivo</th><th scope="col">Tipo</th><th scope="col">Tamanho</th><th scope="col">Incluído em</th><th scope="col">Descrição</th><th scope="col"><span className="sr-only">Ações</span></th></tr></thead><tbody>{items.map((item) => <tr key={item.id} className={!item.fileExists ? "attention-row" : undefined}><td><strong>{item.originalName}</strong>{!item.fileExists && <span className="file-missing-label">Arquivo não encontrado</span>}</td><td>{fileTypeLabel(item)}</td><td>{formatFileSize(item.byteSize)}</td><td>{formatDateTimeBr(item.createdAt)}</td><td>{item.description || "—"}</td><td><RecordActions contextLabel={item.originalName} onOpen={item.fileExists ? () => void runFileAction("open", item) : undefined} secondary={[{ label: "Mostrar no local", onClick: () => void runFileAction("reveal", item), disabled: !item.fileExists }, { label: "Editar descrição…", onClick: () => beginEdit(item) }, { label: "Remover…", onClick: () => setRemoving(item), danger: true }]} busy={busy} /></td></tr>)}</tbody></table></div>}
 
     <Dialog open={Boolean(editing)} title="Editar descrição do arquivo" description={editing?.originalName} onClose={() => !busy && setEditing(null)} size="small">
       <form onSubmit={(event) => void saveEdit(event)} className="form-grid">

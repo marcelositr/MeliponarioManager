@@ -44,7 +44,7 @@ export function AgendaTaskList({
       <div className="panel-heading"><h2>{viewLabel(view)}</h2><p>Atraso é derivado da data; concluir, cancelar, ignorar e reagendar preservam a tarefa original.</p></div>
       {loading ? <div className="empty-list" role="status">Carregando Agenda...</div> : items.length === 0 ? <div className="empty-list">Nenhuma tarefa nesta visualização.</div> : <div className="table-wrap">
         <table className="data-table">
-          <thead><tr><th>Quando</th><th>Tarefa</th><th>Contexto</th><th>Tipo</th><th>Prioridade</th><th>Estado</th><th>Ações</th></tr></thead>
+          <thead><tr><th scope="col">Quando</th><th scope="col">Tarefa</th><th scope="col">Contexto</th><th scope="col">Tipo</th><th scope="col">Prioridade</th><th scope="col">Estado</th><th scope="col">Ações</th></tr></thead>
           <tbody>{items.map((task) => <tr key={task.id} className={task.overdue ? "attention-row" : undefined}>
             <td><strong>{formatDateTimeBr(task.scheduledFor)}</strong>{task.overdue && <small className="cell-note">Atrasada</small>}</td>
             <td><strong>{task.title}</strong>{task.description && <small className="cell-note">{task.description}</small>}</td>
