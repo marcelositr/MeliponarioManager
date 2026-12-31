@@ -48,13 +48,22 @@ use tauri::Manager;
 
 pub fn run() {
     tauri::Builder::default()
+        // Single-instance antes de qualquer restore/migration: uma segunda
+        // abertura só foca a janela existente (auditoria, achado 4).
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
-            data_management::apply_pending_restore(&data_dir).map_err(std::io::Error::other)?;
+            tauri::async_runtime::block_on(data_management::apply_pending_restore(&data_dir))
+                .map_err(std::io::Error::other)?;
             std::fs::create_dir_all(data_dir.join("media").join("inspections"))?;
             std::fs::create_dir_all(
                 data_dir
@@ -64,8 +73,31 @@ pub fn run() {
             )?;
 
             let database_path = data_dir.join("meliponario.db");
-            let pool: SqlitePool =
-                tauri::async_runtime::block_on(database::initialize(&database_path))?;
+            let pool: SqlitePool = match tauri::async_runtime::block_on(
+                database::initialize(&database_path),
+            ) {
+                Ok(pool) => {
+                    // Banco (restaurado ou não) abriu e migrou: só agora o
+                    // rollback da restauração pode ser descartado.
+                    data_management::confirm_restore_applied(&data_dir)
+                        .map_err(std::io::Error::other)?;
+                    pool
+                }
+                Err(error) => {
+                    // Banco restaurado não abriu/migrou: volta ao estado
+                    // anterior em vez de deixar o app sem abrir.
+                    let rolled_back = data_management::rollback_pending_restore(&data_dir)
+                        .map_err(std::io::Error::other)?;
+                    if !rolled_back {
+                        return Err(std::io::Error::other(error).into());
+                    }
+                    eprintln!(
+                        "Restauração revertida: o banco restaurado não abriu ({error}). Estado anterior recuperado."
+                    );
+                    tauri::async_runtime::block_on(database::initialize(&database_path))
+                        .map_err(std::io::Error::other)?
+                }
+            };
             tauri::async_runtime::block_on(agenda::reconcile_all(&pool))
                 .map_err(std::io::Error::other)?;
             app.manage(pool);
