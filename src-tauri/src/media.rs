@@ -129,6 +129,9 @@ pub async fn import_photo(
     data_dir: &Path,
     input: ImportInspectionPhoto,
 ) -> Result<InspectionPhoto, AppError> {
+    // Trava compartilhada de mídia: backup/restauração tomam a exclusiva
+    // e o snapshot banco×mídia não muda no meio (auditoria, achado 3).
+    let _media_guard = crate::data_management::MEDIA_MUTATION_LOCK.read().await;
     let inspection_id = required(&input.inspection_id, "Inspeção")?;
     let source_path = PathBuf::from(required(&input.source_path, "Arquivo de origem")?);
 
@@ -282,6 +285,9 @@ pub async fn delete_photo(
     data_dir: &Path,
     photo_id: &str,
 ) -> Result<(), AppError> {
+    // Trava compartilhada de mídia: backup/restauração tomam a exclusiva
+    // e o snapshot banco×mídia não muda no meio (auditoria, achado 3).
+    let _media_guard = crate::data_management::MEDIA_MUTATION_LOCK.read().await;
     let photo_id = required(photo_id, "Foto")?;
     let relative_path: Option<String> =
         sqlx::query_scalar("SELECT relative_path FROM inspection_photos WHERE id = ?")

@@ -138,6 +138,9 @@ pub async fn import(
     data_dir: &Path,
     input: ImportManagedAttachment,
 ) -> Result<ManagedAttachment, AppError> {
+    // Trava compartilhada de mídia: backup/restauração tomam a exclusiva
+    // e o snapshot banco×mídia não muda no meio (auditoria, achado 3).
+    let _media_guard = crate::data_management::MEDIA_MUTATION_LOCK.read().await;
     let meliponary_id = required(&input.meliponary_id, "Meliponário")?;
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM meliponaries WHERE id = ?)")
         .bind(&meliponary_id)
@@ -273,6 +276,9 @@ pub async fn remove(
     data_dir: &Path,
     attachment_id: &str,
 ) -> Result<(), AppError> {
+    // Trava compartilhada de mídia: backup/restauração tomam a exclusiva
+    // e o snapshot banco×mídia não muda no meio (auditoria, achado 3).
+    let _media_guard = crate::data_management::MEDIA_MUTATION_LOCK.read().await;
     let attachment_id = required(attachment_id, "Anexo")?;
     let relative_path: Option<String> =
         sqlx::query_scalar("SELECT relative_path FROM managed_attachments WHERE id = ?")
