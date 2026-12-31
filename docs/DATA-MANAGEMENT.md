@@ -93,6 +93,8 @@ Fluxo:
 
 O backup completo segue o mesmo desenho: monta em diretório temporário sob trava de mutação de mídia (importar/remover foto ou anexo espera), valida o resultado com as regras da restauração e só então renomeia para o destino, com o manifest gravado por último. Antes de aplicar migrations pendentes sobre um banco existente, a aplicação grava um snapshot `meliponario.pre-migration-v<versão>-<timestamp>.db` ao lado do banco. Uma segunda abertura do aplicativo apenas foca a janela existente (single-instance), nunca disputa o mesmo diretório de dados.
 
+Artefatos internos têm retenção automática: os 5 backups completos mais recentes, os 3 backups de segurança pré-restauração mais recentes e os 10 exports (JSON/relatório) mais recentes são mantidos; os demais são removidos após cada nova geração. Cópia, hash e validação pesados rodam fora das threads async do runtime, sem travar a interface.
+
 ## Exportação portátil em JSON
 
 A exportação JSON é **estrutural, versionada e abrangente**.

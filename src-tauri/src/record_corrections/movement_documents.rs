@@ -19,13 +19,13 @@ pub async fn correct_movement_details(
             "Movimentação anulada ou revertida não pode ser editada.".to_owned(),
         ));
     }
-    let destination = optional(&input.destination);
+    let destination = optional(&input.destination)?;
     if movement_type != "internal_transfer" && destination.is_none() {
         return Err(AppError::Validation(
             "Informe o destino da movimentação.".to_owned(),
         ));
     }
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let snapshot_sql = "SELECT json_object('id',id,'movement_type',movement_type,'moved_at',moved_at,'from_meliponary_id',from_meliponary_id,'to_meliponary_id',to_meliponary_id,'from_box_id',from_box_id,'to_box_id',to_box_id,'destination',destination,'notes',notes,'voided_at',voided_at,'reversed_at',reversed_at) FROM colony_movements WHERE id=?";
     let before = snapshot_tx(&mut tx, snapshot_sql, &id, "Movimentação não encontrada.").await?;
     let corrected_at = now_tx(&mut tx).await?;
@@ -35,7 +35,7 @@ pub async fn correct_movement_details(
         } else {
             destination
         })
-        .bind(optional(&input.notes))
+        .bind(optional(&input.notes)?)
         .bind(corrected_at)
         .bind(&id)
         .execute(&mut *tx)
@@ -108,13 +108,13 @@ pub async fn update_movement_document(
             "Já existe um documento válido com esta referência na movimentação.".to_owned(),
         ));
     }
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let snapshot_sql = "SELECT json_object('id',id,'movement_id',movement_id,'document_type',document_type,'reference_number',reference_number,'source_system',source_system,'issuer',issuer,'issued_at',issued_at,'valid_until',valid_until,'file_path',file_path,'notes',notes,'voided_at',voided_at) FROM movement_documents WHERE id=?";
     let before = snapshot_tx(&mut tx, snapshot_sql, &id, "Documento não encontrado.").await?;
     let corrected_at = now_tx(&mut tx).await?;
     sqlx::query("UPDATE movement_documents SET document_type=?, reference_number=?, source_system=?, issuer=?, issued_at=?, valid_until=?, file_path=?, notes=?, corrected_at=? WHERE id=? AND voided_at IS NULL")
-        .bind(document_type).bind(reference).bind(optional(&input.source_system)).bind(optional(&input.issuer))
-        .bind(issued_at).bind(valid_until).bind(optional(&input.file_path)).bind(optional(&input.notes))
+        .bind(document_type).bind(reference).bind(optional(&input.source_system)?).bind(optional(&input.issuer)?)
+        .bind(issued_at).bind(valid_until).bind(optional(&input.file_path)?).bind(optional(&input.notes)?)
         .bind(corrected_at).bind(&id).execute(&mut *tx).await?;
     let after = snapshot_tx(&mut tx, snapshot_sql, &id, "Documento não encontrado.").await?;
     audit::record_tx(

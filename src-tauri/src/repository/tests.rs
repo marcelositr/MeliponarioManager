@@ -186,7 +186,7 @@ async fn moving_colony_preserves_box_history_and_updates_derived_agenda_context(
             .unwrap();
     assert_eq!(history_count, 2);
 
-    let colonies = list_colonies(&pool).await.unwrap();
+    let colonies = list_colonies(&pool, Page::default()).await.unwrap();
     assert_eq!(colonies[0].current_box_code.as_deref(), Some("CX-002"));
 
     let task_after: (String, Option<String>) =
@@ -588,4 +588,239 @@ async fn creation_rejects_normalized_master_data_duplicates_but_keeps_scoped_cod
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn pagination_limits_and_offsets_list_results() {
+    let pool = test_pool().await;
+    for name in ["Alfa", "Beta", "Gama"] {
+        create_meliponary(
+            &pool,
+            CreateMeliponary {
+                name: name.into(),
+                responsible_name: None,
+                location: None,
+                notes: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let first = list_meliponaries(&pool, Page::from_options(Some(2), None))
+        .await
+        .unwrap();
+    assert_eq!(first.len(), 2);
+    let rest = list_meliponaries(&pool, Page::from_options(Some(2), Some(2)))
+        .await
+        .unwrap();
+    assert_eq!(rest.len(), 1);
+    assert_ne!(first[0].id, rest[0].id);
+    // Default generoso não quebra a UI atual.
+    assert_eq!(
+        list_meliponaries(&pool, Page::default())
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn oversized_strings_are_rejected() {
+    let pool = test_pool().await;
+    let error = create_meliponary(
+        &pool,
+        CreateMeliponary {
+            name: "x".repeat(501),
+            responsible_name: None,
+            location: None,
+            notes: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("excede o limite"), "{error}");
+    let error = create_meliponary(
+        &pool,
+        CreateMeliponary {
+            name: "Principal".into(),
+            responsible_name: None,
+            location: None,
+            notes: Some("x".repeat(4001)),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("excede o limite"), "{error}");
+}
+
+#[tokio::test]
+async fn mother_colony_must_match_meliponary_species_and_age() {
+    let pool = test_pool().await;
+    let (mel, species, _b1, _b2, mother) = seed(&pool).await;
+    let other_mel = create_meliponary(
+        &pool,
+        CreateMeliponary {
+            name: "Outro".into(),
+            responsible_name: None,
+            location: None,
+            notes: None,
+        },
+    )
+    .await
+    .unwrap();
+    let daughter =
+        |meliponary_id: String, species_id: String, installed_at: Option<String>| CreateColony {
+            meliponary_id,
+            species_id,
+            code: "JAT-002".into(),
+            origin_type: None,
+            origin_notes: None,
+            installed_at,
+            mother_colony_id: Some(mother.id.clone()),
+            notes: None,
+        };
+    // Meliponário diferente da mãe.
+    assert!(create_colony(
+        &pool,
+        daughter(other_mel.id.clone(), species.id.clone(), None)
+    )
+    .await
+    .is_err());
+    // Espécie diferente da mãe.
+    let other_species = create_species(
+        &pool,
+        CreateSpecies {
+            common_name: "Mandaçaia".into(),
+            scientific_name: Some("Melipona quadrifasciata".into()),
+            genus: Some("Melipona".into()),
+            notes: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        create_colony(&pool, daughter(mel.id.clone(), other_species.id, None))
+            .await
+            .is_err()
+    );
+    // Filha anterior à entrada da mãe (mãe entrou agora, filha em 2020).
+    assert!(create_colony(
+        &pool,
+        daughter(
+            mel.id.clone(),
+            species.id.clone(),
+            Some("2020-01-01 10:00:00".into())
+        )
+    )
+    .await
+    .is_err());
+    // Mãe válida: mesmo meliponário/espécie, entrada posterior.
+    create_colony(&pool, daughter(mel.id, species.id, None))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn future_colony_entry_and_future_fact_are_rejected() {
+    let pool = test_pool().await;
+    let (mel, species, _b1, _b2, colony) = seed(&pool).await;
+    assert!(create_colony(
+        &pool,
+        CreateColony {
+            meliponary_id: mel.id,
+            species_id: species.id,
+            code: "JAT-009".into(),
+            origin_type: None,
+            origin_notes: None,
+            installed_at: Some("2099-01-01 10:00:00".into()),
+            mother_colony_id: None,
+            notes: None,
+        }
+    )
+    .await
+    .is_err());
+    let error = inspections::create(
+        &pool,
+        CreateInspection {
+            colony_id: colony.id,
+            inspected_at: Some("2099-01-01 10:00:00".into()),
+            strength: Some("medium".into()),
+            queen_present: None,
+            laying_status: None,
+            food_reserves: None,
+            brood_status: None,
+            pests_notes: None,
+            observations: None,
+            actions_taken: None,
+            next_inspection_at: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("futuro"), "{error}");
+}
+
+#[tokio::test]
+async fn management_after_local_entry_is_accepted_single_clock() {
+    // Caso concreto da auditoria (achado 8): colônia entrou às 09h locais
+    // e o manejo às 10h locais era rejeitado como anterior à entrada por
+    // mistura UTC×local. Aqui: entrada há 2h, manejo há 1h (relógio local).
+    let pool = test_pool().await;
+    let (_mel, _species, _b1, _b2, colony) = seed(&pool).await;
+    sqlx::query(
+        "UPDATE colonies SET installed_at = datetime('now','localtime','-2 hours'), \
+         created_at = datetime('now','localtime','-2 hours') WHERE id = ?",
+    )
+    .bind(&colony.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let managed_at: String = sqlx::query_scalar("SELECT datetime('now','localtime','-1 hour')")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    inspections::create(
+        &pool,
+        CreateInspection {
+            colony_id: colony.id.clone(),
+            inspected_at: Some(managed_at),
+            strength: Some("medium".into()),
+            queen_present: None,
+            laying_status: None,
+            food_reserves: None,
+            brood_status: None,
+            pests_notes: None,
+            observations: None,
+            actions_taken: None,
+            next_inspection_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    // created_at de cadastro novo nasce no relógio local (trigger 0018).
+    let drift_seconds: f64 = sqlx::query_scalar(
+        "SELECT ABS(julianday(created_at) - julianday('now','localtime')) * 86400 \
+         FROM colonies WHERE id = ?",
+    )
+    .bind(&colony.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(drift_seconds > 7000.0, "setup do teste: {drift_seconds}");
+    let (_m, _s, _x, _y, fresh) = {
+        let pool2 = test_pool().await;
+        let seeded = seed(&pool2).await;
+        let drift: f64 = sqlx::query_scalar(
+            "SELECT ABS(julianday(created_at) - julianday('now','localtime')) * 86400 \
+             FROM colonies WHERE id = ?",
+        )
+        .bind(&seeded.4.id)
+        .fetch_one(&pool2)
+        .await
+        .unwrap();
+        assert!(drift < 120.0, "created_at fora do relógio local: {drift}s");
+        seeded
+    };
+    let _ = fresh;
 }

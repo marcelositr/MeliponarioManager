@@ -43,6 +43,8 @@ export type TaskQuery = {
   taskType?: TaskType;
   priority?: TaskPriority;
   search?: string;
+  limit?: number;
+  offset?: number;
 };
 export type CreateTaskInput = {
   meliponaryId: string;

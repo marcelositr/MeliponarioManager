@@ -3,8 +3,8 @@ use super::*;
 pub async fn edit_species(pool: &SqlitePool, input: EditSpecies) -> Result<Species, AppError> {
     let id = required(&input.id, "Espécie")?;
     let common_name = required(&input.common_name, "Nome popular")?;
-    let scientific_name = optional(&input.scientific_name);
-    let genus = optional(&input.genus);
+    let scientific_name = optional(&input.scientific_name)?;
+    let genus = optional(&input.genus)?;
     let reason = required(&input.reason, "Motivo da edição")?;
     let current: Option<(String, Option<String>, Option<String>)> =
         sqlx::query_as("SELECT common_name, scientific_name, genus FROM species WHERE id = ?")
@@ -31,18 +31,18 @@ pub async fn edit_species(pool: &SqlitePool, input: EditSpecies) -> Result<Speci
         .await?;
     }
 
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let before = get_species(&mut tx, &id).await?;
     sqlx::query(
         "UPDATE species
          SET common_name = ?, scientific_name = ?, genus = ?, notes = ?,
-             updated_at = CURRENT_TIMESTAMP
+             updated_at = datetime('now','localtime')
          WHERE id = ?",
     )
     .bind(common_name)
     .bind(scientific_name)
     .bind(genus)
-    .bind(optional(&input.notes))
+    .bind(optional(&input.notes)?)
     .bind(&id)
     .execute(&mut *tx)
     .await?;
@@ -64,7 +64,7 @@ pub async fn edit_species(pool: &SqlitePool, input: EditSpecies) -> Result<Speci
 pub async fn archive_species(pool: &SqlitePool, input: EntityAction) -> Result<Species, AppError> {
     let id = required(&input.id, "Espécie")?;
     let reason = required(&input.reason, "Motivo do arquivamento")?;
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let before = get_species(&mut tx, &id).await?;
     if before.archived_at.is_some() {
         return Err(AppError::Validation(
@@ -74,7 +74,7 @@ pub async fn archive_species(pool: &SqlitePool, input: EntityAction) -> Result<S
     let archived_at = local_now(&mut tx).await?;
     sqlx::query(
         "UPDATE species
-         SET archived_at = ?, archive_reason = ?, updated_at = CURRENT_TIMESTAMP
+         SET archived_at = ?, archive_reason = ?, updated_at = datetime('now','localtime')
          WHERE id = ?",
     )
     .bind(archived_at)
@@ -103,14 +103,14 @@ pub async fn reactivate_species(
 ) -> Result<Species, AppError> {
     let id = required(&input.id, "Espécie")?;
     let reason = required(&input.reason, "Motivo da reativação")?;
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let before = get_species(&mut tx, &id).await?;
     if before.archived_at.is_none() {
         return Err(AppError::Validation("A espécie já está ativa.".to_owned()));
     }
     sqlx::query(
         "UPDATE species
-         SET archived_at = NULL, archive_reason = NULL, updated_at = CURRENT_TIMESTAMP
+         SET archived_at = NULL, archive_reason = NULL, updated_at = datetime('now','localtime')
          WHERE id = ?",
     )
     .bind(&id)
@@ -134,22 +134,27 @@ pub async fn reactivate_species(
 pub async fn delete_species(pool: &SqlitePool, input: EntityAction) -> Result<(), AppError> {
     let id = required(&input.id, "Espécie")?;
     let reason = required(&input.reason, "Motivo da exclusão")?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let used: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM colonies WHERE species_id = ?)")
             .bind(&id)
-            .fetch_one(pool)
+            .fetch_one(&mut *tx)
             .await?;
     if used {
         return Err(AppError::Validation(
             "Esta espécie já foi utilizada. Arquive-a em vez de excluí-la.".to_owned(),
         ));
     }
-    let mut tx = pool.begin().await?;
     let before = get_species(&mut tx, &id).await?;
     sqlx::query("DELETE FROM species WHERE id = ?")
         .bind(&id)
         .execute(&mut *tx)
-        .await?;
+        .await
+        .map_err(|_| {
+            AppError::Validation(
+                "Esta espécie já foi utilizada. Arquive-a em vez de excluí-la.".to_owned(),
+            )
+        })?;
     audit::record_tx(
         &mut tx,
         "species",

@@ -28,7 +28,7 @@ async fn reconcile_derived_tx(
 ) -> Result<(), AppError> {
     let pending = sqlx::query_as::<_, PendingDerived>(
         "WITH RECURSIVE lineage(id,root_scheduled_for) AS (
-            SELECT id,scheduled_for FROM scheduled_tasks WHERE rescheduled_from_id IS NULL
+            SELECT id,scheduled_for FROM scheduled_tasks WHERE rescheduled_from_id IS NULL AND task_type=? AND source_type=?
             UNION ALL
             SELECT child.id,parent.root_scheduled_for
             FROM scheduled_tasks child
@@ -42,6 +42,8 @@ async fn reconcile_derived_tx(
            AND ((? IS NOT NULL AND t.colony_id=?) OR (? IS NOT NULL AND t.box_id=?))
          ORDER BY t.created_at,t.id",
     )
+    .bind(task_type)
+    .bind(task_type)
     .bind(task_type)
     .bind(task_type)
     .bind(colony_scope)
@@ -60,8 +62,9 @@ async fn reconcile_derived_tx(
                     && current.source_baseline == next.scheduled_for
                     && !kept =>
             {
+                // Achado 31: só escreve (e bumpa updated_at) se algo mudou.
                 sqlx::query(
-                    "UPDATE scheduled_tasks SET meliponary_id=?,colony_id=?,box_id=?,title=?,updated_at=? WHERE id=?",
+                    "UPDATE scheduled_tasks SET meliponary_id=?,colony_id=?,box_id=?,title=?,updated_at=?                      WHERE id=? AND (meliponary_id IS NOT ? OR colony_id IS NOT ?                         OR box_id IS NOT ? OR title IS NOT ?)",
                 )
                 .bind(&next.meliponary_id)
                 .bind(&next.colony_id)
@@ -69,6 +72,10 @@ async fn reconcile_derived_tx(
                 .bind(&next.title)
                 .bind(&now)
                 .bind(&current.id)
+                .bind(&next.meliponary_id)
+                .bind(&next.colony_id)
+                .bind(&next.box_id)
+                .bind(&next.title)
                 .execute(&mut **tx)
                 .await?;
                 kept = true;
@@ -182,8 +189,9 @@ pub(crate) async fn reconcile_inspection_tx(
     reconcile_derived_tx(tx, Some(&colony_id), None, "inspection", desired).await
 }
 
+#[cfg(test)]
 pub async fn reconcile_inspection(pool: &SqlitePool, colony_id: &str) -> Result<(), AppError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     reconcile_inspection_tx(&mut tx, colony_id).await?;
     tx.commit().await?;
     Ok(())
@@ -237,8 +245,9 @@ pub(crate) async fn reconcile_feeding_tx(
     reconcile_derived_tx(tx, Some(&colony_id), None, "feeding", desired).await
 }
 
+#[cfg(test)]
 pub async fn reconcile_feeding(pool: &SqlitePool, colony_id: &str) -> Result<(), AppError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     reconcile_feeding_tx(&mut tx, colony_id).await?;
     tx.commit().await?;
     Ok(())
@@ -289,8 +298,9 @@ pub(crate) async fn reconcile_maintenance_tx(
     reconcile_derived_tx(tx, None, Some(&box_id), "maintenance", desired).await
 }
 
+#[cfg(test)]
 pub async fn reconcile_maintenance(pool: &SqlitePool, box_id: &str) -> Result<(), AppError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     reconcile_maintenance_tx(&mut tx, box_id).await?;
     tx.commit().await?;
     Ok(())
@@ -331,19 +341,24 @@ pub(crate) async fn reconcile_meliponary_tx(
 }
 
 pub async fn reconcile_all(pool: &SqlitePool) -> Result<(), AppError> {
-    let colonies: Vec<String> = sqlx::query_scalar("SELECT id FROM colonies")
-        .fetch_all(pool)
+    // Achado 31: uma transação só para o plantel inteiro, em vez de
+    // 2 tx por colônia + 1 por caixa. Roda no startup; leituras da
+    // agenda não reconciliam mais (mutações já reconciliam pontual).
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let colonies: Vec<String> = sqlx::query_scalar("SELECT id FROM colonies ORDER BY id")
+        .fetch_all(&mut *tx)
         .await?;
-    for colony_id in colonies {
-        reconcile_inspection(pool, &colony_id).await?;
-        reconcile_feeding(pool, &colony_id).await?;
+    for colony_id in &colonies {
+        reconcile_inspection_tx(&mut tx, colony_id).await?;
+        reconcile_feeding_tx(&mut tx, colony_id).await?;
     }
-    let boxes: Vec<String> = sqlx::query_scalar("SELECT id FROM boxes")
-        .fetch_all(pool)
+    let boxes: Vec<String> = sqlx::query_scalar("SELECT id FROM boxes ORDER BY id")
+        .fetch_all(&mut *tx)
         .await?;
-    for box_id in boxes {
-        reconcile_maintenance(pool, &box_id).await?;
+    for box_id in &boxes {
+        reconcile_maintenance_tx(&mut tx, box_id).await?;
     }
+    tx.commit().await?;
     Ok(())
 }
 

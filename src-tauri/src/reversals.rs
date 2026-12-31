@@ -18,7 +18,7 @@ fn req(v: &str, f: &str) -> Result<String, AppError> {
     }
 }
 async fn now(tx: &mut Transaction<'_, Sqlite>) -> Result<String, AppError> {
-    Ok(sqlx::query_scalar("SELECT datetime('now','localtime')")
+    Ok(sqlx::query_scalar("SELECT datetime('now', 'localtime')")
         .fetch_one(&mut **tx)
         .await?)
 }

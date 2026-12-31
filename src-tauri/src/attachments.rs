@@ -57,15 +57,19 @@ fn required(value: &str, field: &str) -> Result<String, AppError> {
     if value.is_empty() {
         return Err(AppError::Validation(format!("{field} é obrigatório.")));
     }
+    crate::repository::ensure_text_limit(value, field)?;
     Ok(value.to_owned())
 }
 
-fn optional(value: &Option<String>) -> Option<String> {
-    value
+fn optional(value: &Option<String>) -> Result<Option<String>, AppError> {
+    let value = value
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
+        .filter(|value| !value.is_empty());
+    if let Some(value) = value {
+        crate::repository::ensure_text_limit(value, "Notas")?;
+    }
+    Ok(value.map(ToOwned::to_owned))
 }
 
 fn storage_error(message: &str) -> AppError {
@@ -171,8 +175,8 @@ pub async fn import(
     })?;
     let extension = safe_extension(&source_path);
     let mime_type = mime_type(extension.as_deref());
-    let description = optional(&input.description);
-    let notes = optional(&input.notes);
+    let description = optional(&input.description)?;
+    let notes = optional(&input.notes)?;
     let id = Uuid::new_v4().to_string();
 
     let target_dir = data_dir
@@ -225,6 +229,7 @@ pub async fn list_by_meliponary(
     pool: &SqlitePool,
     data_dir: &Path,
     meliponary_id: &str,
+    page: crate::repository::Page,
 ) -> Result<Vec<ManagedAttachment>, AppError> {
     let meliponary_id = required(meliponary_id, "Meliponário")?;
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM meliponaries WHERE id = ?)")
@@ -240,9 +245,11 @@ pub async fn list_by_meliponary(
                 byte_size, description, notes, created_at
          FROM managed_attachments
          WHERE meliponary_id = ?
-         ORDER BY created_at DESC, original_name COLLATE NOCASE, id",
+         ORDER BY created_at DESC, original_name COLLATE NOCASE, id LIMIT ? OFFSET ?",
     )
     .bind(meliponary_id)
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?;
 
@@ -260,8 +267,8 @@ pub async fn update(
     let id = required(&input.id, "Anexo")?;
     let result =
         sqlx::query("UPDATE managed_attachments SET description = ?, notes = ? WHERE id = ?")
-            .bind(optional(&input.description))
-            .bind(optional(&input.notes))
+            .bind(optional(&input.description)?)
+            .bind(optional(&input.notes)?)
             .bind(&id)
             .execute(pool)
             .await?;
@@ -314,7 +321,7 @@ pub async fn remove(
         }
     };
 
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let delete_result = sqlx::query("DELETE FROM managed_attachments WHERE id = ?")
         .bind(&attachment_id)
         .execute(&mut *tx)
@@ -368,14 +375,21 @@ pub async fn list_meliponary_attachments(
     app: AppHandle,
     pool: State<'_, SqlitePool>,
     meliponary_id: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<ManagedAttachment>, String> {
     let data_dir = app
         .path()
         .app_data_dir()
         .map_err(|_| "Não foi possível localizar os dados da aplicação.".to_owned())?;
-    list_by_meliponary(&pool, &data_dir, &meliponary_id)
-        .await
-        .map_err(|error| public_error(error, "Não foi possível carregar os anexos."))
+    list_by_meliponary(
+        &pool,
+        &data_dir,
+        &meliponary_id,
+        crate::repository::Page::from_options(limit, offset),
+    )
+    .await
+    .map_err(|error| public_error(error, "Não foi possível carregar os anexos."))
 }
 
 #[tauri::command]
@@ -528,9 +542,14 @@ mod tests {
                 .unwrap();
         fs::remove_file(data_dir.join(relative_path)).await.unwrap();
 
-        let items = list_by_meliponary(&pool, &data_dir, &meliponary_id)
-            .await
-            .unwrap();
+        let items = list_by_meliponary(
+            &pool,
+            &data_dir,
+            &meliponary_id,
+            crate::repository::Page::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(items.len(), 1);
         assert!(!items[0].file_exists);
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM managed_attachments")

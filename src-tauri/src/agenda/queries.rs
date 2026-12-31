@@ -32,7 +32,7 @@ pub async fn get(pool: &SqlitePool, id: &str) -> Result<ScheduledTask, AppError>
 }
 
 pub async fn list(pool: &SqlitePool, query: TaskQuery) -> Result<Vec<ScheduledTask>, AppError> {
-    let view = optional(&query.view).unwrap_or_else(|| "pending".to_owned());
+    let view = optional(&query.view)?.unwrap_or_else(|| "pending".to_owned());
     if !VIEWS.contains(&view.as_str()) {
         return Err(AppError::Validation(
             "Visualização da Agenda inválida.".to_owned(),
@@ -56,7 +56,15 @@ pub async fn list(pool: &SqlitePool, query: TaskQuery) -> Result<Vec<ScheduledTa
             .bind(&now)
             .fetch_one(pool)
             .await?;
-    let search = optional(&query.search).map(|value| format!("%{value}%"));
+    let search = optional(&query.search)?.map(|value| {
+        // Escapa curingas do LIKE: busca é texto literal, não padrão.
+        let escaped = value
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        format!("%{escaped}%")
+    });
+    let page = crate::repository::Page::from_options(query.limit, query.offset);
 
     Ok(sqlx::query_as::<_, ScheduledTask>(
         "SELECT t.id, t.meliponary_id, m.name AS meliponary_name,
@@ -78,7 +86,7 @@ pub async fn list(pool: &SqlitePool, query: TaskQuery) -> Result<Vec<ScheduledTa
            AND (? IS NULL OR t.box_id = ?)
            AND (? IS NULL OR t.task_type = ?)
            AND (? IS NULL OR t.priority = ?)
-           AND (? IS NULL OR t.title LIKE ? OR c.code LIKE ? OR b.code LIKE ?)
+           AND (? IS NULL OR t.title LIKE ? ESCAPE '\\' OR c.code LIKE ? ESCAPE '\\' OR b.code LIKE ? ESCAPE '\\')
            AND (
              ? = 'all'
              OR (? = 'pending' AND t.status='pending')
@@ -94,7 +102,8 @@ pub async fn list(pool: &SqlitePool, query: TaskQuery) -> Result<Vec<ScheduledTa
            CASE WHEN t.status='pending' AND t.scheduled_for < ? THEN 0
                 WHEN t.status='pending' AND substr(t.scheduled_for,1,10)=? THEN 1
                 WHEN t.status='pending' THEN 2 ELSE 3 END,
-           t.scheduled_for, t.created_at, t.id",
+           t.scheduled_for, t.created_at, t.id
+         LIMIT ? OFFSET ?",
     )
     .bind(&now)
     .bind(&today)
@@ -127,6 +136,8 @@ pub async fn list(pool: &SqlitePool, query: TaskQuery) -> Result<Vec<ScheduledTa
     .bind(&view)
     .bind(&now)
     .bind(&today)
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }

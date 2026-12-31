@@ -41,16 +41,18 @@ pub async fn reverse_lifecycle(p: &SqlitePool, input: ReverseRecord) -> Result<(
             "O estado atual da colônia já não corresponde ao resultado desta transição.".into(),
         ));
     }
-    let mut tx = p.begin().await?;
+    let mut tx = p.begin_with("BEGIN IMMEDIATE").await?;
     let reversed_at = now(&mut tx).await?;
     let before = json!({"id":id,"colony_id":c,"action":action,"occurred_at":at,"previous_status":previous,"new_status":new_status,"box_id":box_id});
     match action.as_str() {
         "loss" | "deactivate" => {
-            sqlx::query("UPDATE colonies SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
-                .bind(&previous)
-                .bind(&c)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(
+                "UPDATE colonies SET status=?,updated_at=datetime('now','localtime') WHERE id=?",
+            )
+            .bind(&previous)
+            .bind(&c)
+            .execute(&mut *tx)
+            .await?;
             restore_box(&mut tx, &c, box_id.as_deref(), &reversed_at, &reason).await?
         }
         "reactivate" => {
@@ -58,11 +60,13 @@ pub async fn reverse_lifecycle(p: &SqlitePool, input: ReverseRecord) -> Result<(
             if active {
                 return Err(AppError::Validation("A colônia recebeu uma caixa após a reativação; a reversão automática foi bloqueada.".into()));
             }
-            sqlx::query("UPDATE colonies SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
-                .bind(&previous)
-                .bind(&c)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(
+                "UPDATE colonies SET status=?,updated_at=datetime('now','localtime') WHERE id=?",
+            )
+            .bind(&previous)
+            .bind(&c)
+            .execute(&mut *tx)
+            .await?;
         }
         _ => {
             return Err(AppError::Validation(

@@ -22,16 +22,15 @@ pub struct AuditRecord {
 fn required(value: &str, field: &str) -> Result<String, AppError> {
     let value = value.trim();
     if value.is_empty() {
-        return Err(AppError::Validation(format!("{field} é obrigatório.")));
+        return Err(AppError::Validation("{field} é obrigatório.".to_owned()));
     }
+    crate::repository::ensure_text_limit(value, field)?;
     Ok(value.to_owned())
 }
 
 pub fn value<T: Serialize>(value: &T) -> Result<Value, AppError> {
-    serde_json::to_value(value).map_err(|error| {
-        AppError::Validation(format!(
-            "Não foi possível preparar a trilha de auditoria: {error}"
-        ))
+    serde_json::to_value(value).map_err(|_error| {
+        AppError::Validation("Não foi possível preparar a trilha de auditoria.".to_owned())
     })
 }
 
@@ -78,6 +77,7 @@ pub async fn list_by_entity(
     pool: &SqlitePool,
     entity_type: &str,
     entity_id: &str,
+    page: crate::repository::Page,
 ) -> Result<Vec<AuditRecord>, AppError> {
     let entity_type = required(entity_type, "Tipo da entidade")?;
     let entity_id = required(entity_id, "Identificador da entidade")?;
@@ -87,10 +87,12 @@ pub async fn list_by_entity(
                 before_json, after_json, actor, created_at
          FROM audit_records
          WHERE entity_type = ? AND entity_id = ?
-         ORDER BY changed_at DESC, created_at DESC, id DESC",
+         ORDER BY changed_at DESC, created_at DESC, id DESC LIMIT ? OFFSET ?",
     )
     .bind(entity_type)
     .bind(entity_id)
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }
@@ -110,7 +112,7 @@ mod tests {
             .unwrap();
         sqlx::migrate!("../migrations").run(&pool).await.unwrap();
 
-        let mut tx = pool.begin().await.unwrap();
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         record_tx(
             &mut tx,
             "meliponary",
@@ -124,7 +126,14 @@ mod tests {
         .unwrap();
         tx.commit().await.unwrap();
 
-        let records = list_by_entity(&pool, "meliponary", "m1").await.unwrap();
+        let records = list_by_entity(
+            &pool,
+            "meliponary",
+            "m1",
+            crate::repository::Page::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].action, "edit");
         assert_eq!(records[0].reason, "Correção administrativa");

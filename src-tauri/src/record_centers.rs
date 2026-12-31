@@ -177,20 +177,27 @@ pub async fn meliponary(
 pub async fn box_occupancies(
     pool: &SqlitePool,
     box_id: &str,
+    page: crate::repository::Page,
 ) -> Result<Vec<BoxOccupancyHistory>, AppError> {
     Ok(sqlx::query_as::<_, BoxOccupancyHistory>(
         "SELECT o.id,o.colony_id,c.code colony_code,o.started_at,o.ended_at,o.reason,o.notes,o.corrected_at
          FROM colony_box_occupancies o
          JOIN colonies c ON c.id=o.colony_id
          WHERE o.box_id=?
-         ORDER BY o.started_at DESC,o.id DESC",
+         ORDER BY o.started_at DESC,o.id DESC LIMIT ? OFFSET ?",
     )
     .bind(box_id)
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }
 
-pub async fn box_photos(pool: &SqlitePool, box_id: &str) -> Result<Vec<InspectionPhoto>, AppError> {
+pub async fn box_photos(
+    pool: &SqlitePool,
+    box_id: &str,
+    page: crate::repository::Page,
+) -> Result<Vec<InspectionPhoto>, AppError> {
     Ok(sqlx::query_as::<_, InspectionPhoto>(
         "SELECT p.id,p.inspection_id,i.colony_id,c.code colony_code,p.relative_path,
                 p.original_name,p.mime_type,p.byte_size,p.captured_at,p.notes,p.created_at
@@ -198,9 +205,11 @@ pub async fn box_photos(pool: &SqlitePool, box_id: &str) -> Result<Vec<Inspectio
          JOIN inspections i ON i.id=p.inspection_id
          JOIN colonies c ON c.id=i.colony_id
          WHERE i.box_id=?
-         ORDER BY p.captured_at DESC,p.created_at DESC,p.id DESC",
+         ORDER BY p.captured_at DESC,p.created_at DESC,p.id DESC LIMIT ? OFFSET ?",
     )
     .bind(box_id)
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }
@@ -239,20 +248,32 @@ pub async fn get_meliponary_record_center(
 pub async fn list_box_occupancies(
     pool: State<'_, SqlitePool>,
     box_id: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<BoxOccupancyHistory>, String> {
-    box_occupancies(&pool, &box_id)
-        .await
-        .map_err(|error| error.to_string())
+    box_occupancies(
+        &pool,
+        &box_id,
+        crate::repository::Page::from_options(limit, offset),
+    )
+    .await
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 pub async fn list_box_context_photos(
     pool: State<'_, SqlitePool>,
     box_id: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<InspectionPhoto>, String> {
-    box_photos(&pool, &box_id)
-        .await
-        .map_err(|error| error.to_string())
+    box_photos(
+        &pool,
+        &box_id,
+        crate::repository::Page::from_options(limit, offset),
+    )
+    .await
+    .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

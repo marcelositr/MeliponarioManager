@@ -79,9 +79,9 @@ Na abertura do aplicativo:
 1. o diretório de dados da aplicação é criado;
 2. uma restauração previamente validada é aplicada, se existir;
 3. as árvores gerenciadas de fotos e anexos são garantidas;
-4. `meliponario.db` é aberto com chaves estrangeiras habilitadas;
+4. `meliponario.db` é aberto com chaves estrangeiras habilitadas, journal WAL, `busy_timeout` de 5 s e pool pequeno (4 conexões); escritas que leem, checam e escrevem usam `BEGIN IMMEDIATE`;
 5. as migrations pendentes são executadas pelo SQLx;
-6. a Agenda reconcilia tarefas derivadas de registros `next_*`;
+6. a Agenda reconcilia tarefas derivadas de registros `next_*` (reconciliação roda na abertura e nas mutações, nunca dentro de comandos de leitura);
 7. o pool SQLite é registrado no estado global do Tauri;
 8. a interface passa a consumir os comandos IPC.
 

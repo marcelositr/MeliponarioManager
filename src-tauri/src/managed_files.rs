@@ -231,51 +231,56 @@ pub async fn diagnose_managed_files(
     .await
     .map_err(|_| "Não foi possível verificar as fotos registradas.".to_owned())?;
 
-    let mut expected = HashSet::new();
-    let mut missing_files = Vec::new();
-    let mut present_files = 0usize;
+    // Varredura/stat fora das threads async (achado 32).
+    tokio::task::spawn_blocking(move || {
+        let mut expected = HashSet::new();
+        let mut missing_files = Vec::new();
+        let mut present_files = 0usize;
 
-    for (kind, records) in [("Anexo", attachments), ("Foto", photos)] {
-        for (record_id, label, relative_path) in records {
-            expected.insert(relative_path.clone());
-            if file_exists(&data_dir, &relative_path) {
-                present_files += 1;
-            } else {
-                missing_files.push(ManagedFileIssue {
-                    kind: kind.to_owned(),
-                    record_id,
-                    label,
-                    relative_path,
-                });
+        for (kind, records) in [("Anexo", attachments), ("Foto", photos)] {
+            for (record_id, label, relative_path) in records {
+                expected.insert(relative_path.clone());
+                if file_exists(&data_dir, &relative_path) {
+                    present_files += 1;
+                } else {
+                    missing_files.push(ManagedFileIssue {
+                        kind: kind.to_owned(),
+                        record_id,
+                        label,
+                        relative_path,
+                    });
+                }
             }
         }
-    }
 
-    let mut physical_files = Vec::new();
-    collect_files(
-        &data_dir.join("media").join("inspections"),
-        &data_dir,
-        &mut physical_files,
-    );
-    collect_files(
-        &data_dir.join("media").join("attachments"),
-        &data_dir,
-        &mut physical_files,
-    );
-    physical_files.sort();
-    physical_files.dedup();
+        let mut physical_files = Vec::new();
+        collect_files(
+            &data_dir.join("media").join("inspections"),
+            &data_dir,
+            &mut physical_files,
+        );
+        collect_files(
+            &data_dir.join("media").join("attachments"),
+            &data_dir,
+            &mut physical_files,
+        );
+        physical_files.sort();
+        physical_files.dedup();
 
-    let orphan_files = physical_files
-        .into_iter()
-        .filter(|relative_path| !expected.contains(relative_path))
-        .collect::<Vec<_>>();
+        let orphan_files = physical_files
+            .into_iter()
+            .filter(|relative_path| !expected.contains(relative_path))
+            .collect::<Vec<_>>();
 
-    Ok(ManagedFilesDiagnostic {
-        expected_files: expected.len(),
-        present_files,
-        missing_files,
-        orphan_files,
+        ManagedFilesDiagnostic {
+            expected_files: expected.len(),
+            present_files,
+            missing_files,
+            orphan_files,
+        }
     })
+    .await
+    .map_err(|_| "Não foi possível concluir o diagnóstico de arquivos.".to_owned())
 }
 
 #[cfg(test)]

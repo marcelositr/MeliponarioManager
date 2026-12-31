@@ -39,22 +39,26 @@ fn required(value: &str, field: &str) -> Result<String, AppError> {
     if value.is_empty() {
         return Err(AppError::Validation(format!("{field} é obrigatório.")));
     }
+    crate::repository::ensure_text_limit(value, field)?;
     Ok(value.to_owned())
 }
 
-fn optional(value: &Option<String>) -> Option<String> {
-    value
+fn optional(value: &Option<String>) -> Result<Option<String>, AppError> {
+    let value = value
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
+        .filter(|value| !value.is_empty());
+    if let Some(value) = value {
+        crate::repository::ensure_text_limit(value, "Notas")?;
+    }
+    Ok(value.map(ToOwned::to_owned))
 }
 
 fn validate_quantity(
     quantity: Option<f64>,
     unit: &Option<String>,
 ) -> Result<Option<String>, AppError> {
-    let unit = optional(unit);
+    let unit = optional(unit)?;
 
     match (quantity, unit) {
         (None, None) => Ok(None),
@@ -112,14 +116,7 @@ pub(crate) async fn create_tx(
         return Err(AppError::NotFound("Colônia não encontrada.".to_owned()));
     }
 
-    let fed_at = match optional(&input.fed_at) {
-        Some(value) => value,
-        None => {
-            sqlx::query_scalar::<_, String>("SELECT CURRENT_TIMESTAMP")
-                .fetch_one(&mut **tx)
-                .await?
-        }
-    };
+    let fed_at = crate::time::fact_time_tx(tx, &input.fed_at, "Alimentação").await?;
 
     let box_id: Option<String> = sqlx::query_scalar::<_, String>(
         "SELECT box_id
@@ -150,9 +147,9 @@ pub(crate) async fn create_tx(
     .bind(food_type)
     .bind(input.quantity)
     .bind(unit)
-    .bind(optional(&input.response_notes))
-    .bind(optional(&input.notes))
-    .bind(optional(&input.next_feeding_at))
+    .bind(optional(&input.response_notes)?)
+    .bind(optional(&input.notes)?)
+    .bind(optional(&input.next_feeding_at)?)
     .execute(&mut **tx)
     .await?;
 
@@ -161,13 +158,17 @@ pub(crate) async fn create_tx(
 
 #[cfg(test)]
 pub async fn create(pool: &SqlitePool, input: CreateFeeding) -> Result<Feeding, AppError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let record = create_tx(&mut tx, input).await?;
     tx.commit().await?;
     Ok(record)
 }
 
-pub async fn list_by_colony(pool: &SqlitePool, colony_id: &str) -> Result<Vec<Feeding>, AppError> {
+pub async fn list_by_colony(
+    pool: &SqlitePool,
+    colony_id: &str,
+    page: crate::repository::Page,
+) -> Result<Vec<Feeding>, AppError> {
     let colony_id = required(colony_id, "Colônia")?;
 
     if !colony_exists(pool, &colony_id).await? {
@@ -182,9 +183,11 @@ pub async fn list_by_colony(pool: &SqlitePool, colony_id: &str) -> Result<Vec<Fe
          JOIN colonies c ON c.id = f.colony_id
          LEFT JOIN boxes b ON b.id = f.box_id
          WHERE f.colony_id = ?
-         ORDER BY f.fed_at DESC, f.created_at DESC",
+         ORDER BY f.fed_at DESC, f.created_at DESC LIMIT ? OFFSET ?",
     )
     .bind(colony_id)
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }

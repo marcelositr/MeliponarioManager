@@ -378,7 +378,7 @@ async fn manual_reschedule_of_derived_inspection_survives_reconcile_and_source_c
     assert_ne!(pending[0].id, manual.id);
 
     sqlx::query(
-        "UPDATE inspections SET voided_at=CURRENT_TIMESTAMP,void_reason='teste' WHERE id=?",
+        "UPDATE inspections SET voided_at=datetime('now','localtime'),void_reason='teste' WHERE id=?",
     )
     .bind(&source.id)
     .execute(&pool)
@@ -553,4 +553,42 @@ async fn executive_summary_buckets_do_not_overlap() {
             .overdue,
         0
     );
+}
+
+#[tokio::test]
+async fn reconcile_all_does_not_churn_updated_at_when_nothing_changes() {
+    // Achado 31: reconcile sem mudança não escreve updated_at.
+    let (pool, _, colony_id, _) = seeded().await;
+    let source_date = future(&pool, "+2 days").await;
+    inspections::create(
+        &pool,
+        CreateInspection {
+            colony_id: colony_id.clone(),
+            inspected_at: Some(time::local_now(&pool).await.unwrap()),
+            strength: Some("medium".into()),
+            queen_present: None,
+            laying_status: None,
+            food_reserves: None,
+            brood_status: None,
+            pests_notes: None,
+            observations: None,
+            actions_taken: None,
+            next_inspection_at: Some(source_date),
+        },
+    )
+    .await
+    .unwrap();
+    reconcile_all(&pool).await.unwrap();
+    sqlx::query("UPDATE scheduled_tasks SET updated_at = '2026-01-01 00:00:00'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    reconcile_all(&pool).await.unwrap();
+    let churned: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM scheduled_tasks WHERE updated_at <> '2026-01-01 00:00:00'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(churned, 0);
 }

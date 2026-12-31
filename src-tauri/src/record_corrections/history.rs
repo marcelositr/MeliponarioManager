@@ -3,7 +3,7 @@ use super::*;
 pub async fn correct_division(pool: &SqlitePool, input: CorrectDivision) -> Result<(), AppError> {
     let id = required(&input.id, "Divisão")?;
     let reason = required(&input.reason, "Motivo da correção")?;
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let snapshot_sql = "SELECT json_object('id',id,'parent_colony_id',parent_colony_id,'daughter_colony_id',daughter_colony_id,'source_box_id',source_box_id,'performed_at',performed_at,'result',result,'notes',notes,'voided_at',voided_at) FROM colony_divisions WHERE id=?";
     let before = snapshot_tx(&mut tx, snapshot_sql, &id, "Divisão não encontrada.").await?;
     let already_void: Option<String> =
@@ -18,7 +18,7 @@ pub async fn correct_division(pool: &SqlitePool, input: CorrectDivision) -> Resu
     }
     let corrected_at = now_tx(&mut tx).await?;
     sqlx::query("UPDATE colony_divisions SET notes=?, corrected_at=? WHERE id=?")
-        .bind(optional(&input.notes))
+        .bind(optional(&input.notes)?)
         .bind(corrected_at)
         .bind(&id)
         .execute(&mut *tx)
@@ -54,7 +54,7 @@ pub async fn void_division(pool: &SqlitePool, input: VoidDivision) -> Result<(),
         ));
     }
 
-    let disposition = optional(&input.daughter_disposition);
+    let disposition = optional(&input.daughter_disposition)?;
     if let Some(daughter_id) = &daughter_id {
         let consequences: bool = sqlx::query_scalar(
             "SELECT
@@ -87,7 +87,7 @@ pub async fn void_division(pool: &SqlitePool, input: VoidDivision) -> Result<(),
         }
     }
 
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let snapshot_sql = "SELECT json_object('id',id,'parent_colony_id',parent_colony_id,'daughter_colony_id',daughter_colony_id,'performed_at',performed_at,'result',result,'notes',notes,'voided_at',voided_at,'void_reason',void_reason) FROM colony_divisions WHERE id=?";
     let before = snapshot_tx(&mut tx, snapshot_sql, &id, "Divisão não encontrada.").await?;
     let voided_at = now_tx(&mut tx).await?;
@@ -105,7 +105,7 @@ pub async fn void_division(pool: &SqlitePool, input: VoidDivision) -> Result<(),
             .await?;
         if matches!(previous.as_str(), "active" | "weak" | "recovering") {
             sqlx::query(
-                "UPDATE colonies SET status='inactive', updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                "UPDATE colonies SET status='inactive', updated_at=datetime('now','localtime') WHERE id=?",
             )
             .bind(daughter_id)
             .execute(&mut *tx)
@@ -137,6 +137,7 @@ pub async fn correct_occupancy(pool: &SqlitePool, input: CorrectOccupancy) -> Re
     let id = required(&input.id, "Ocupação")?;
     let reason = required(&input.reason, "Motivo da correção")?;
     let started_at = time::normalize(&input.started_at, false)?;
+    time::ensure_not_future(pool, &started_at, "Ocupação").await?;
     let ended_at = time::normalize_optional(&input.ended_at, false)?;
     if ended_at
         .as_deref()
@@ -239,12 +240,12 @@ pub async fn correct_occupancy(pool: &SqlitePool, input: CorrectOccupancy) -> Re
         ));
     }
 
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let snapshot_sql = "SELECT json_object('id',id,'colony_id',colony_id,'box_id',box_id,'started_at',started_at,'ended_at',ended_at,'reason',reason,'notes',notes,'corrected_at',corrected_at) FROM colony_box_occupancies WHERE id=?";
     let before = snapshot_tx(&mut tx, snapshot_sql, &id, "Ocupação não encontrada.").await?;
     let corrected_at = now_tx(&mut tx).await?;
     sqlx::query("UPDATE colony_box_occupancies SET started_at=?, ended_at=?, reason=?, notes=?, corrected_at=? WHERE id=?")
-        .bind(&started_at).bind(&ended_at).bind(optional(&input.occupancy_reason)).bind(optional(&input.notes))
+        .bind(&started_at).bind(&ended_at).bind(optional(&input.occupancy_reason)?).bind(optional(&input.notes)?)
         .bind(corrected_at).bind(&id).execute(&mut *tx).await?;
     let after = snapshot_tx(&mut tx, snapshot_sql, &id, "Ocupação não encontrada.").await?;
     audit::record_tx(

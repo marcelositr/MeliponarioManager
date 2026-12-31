@@ -145,9 +145,16 @@ pub(super) async fn export(
         }
     };
 
-    fs::write(path, content).map_err(|_| {
-        AppError::Validation("Não foi possível salvar o CSV no destino selecionado.".to_owned())
-    })?;
+    // Escrita fora das threads async (achado 32).
+    let write_path = path.to_owned();
+    tokio::task::spawn_blocking(move || fs::write(&write_path, content))
+        .await
+        .map_err(|_| {
+            AppError::Validation("Não foi possível salvar o CSV no destino selecionado.".to_owned())
+        })?
+        .map_err(|_| {
+            AppError::Validation("Não foi possível salvar o CSV no destino selecionado.".to_owned())
+        })?;
     Ok(CsvExportResult {
         path: path.to_owned(),
         row_count,

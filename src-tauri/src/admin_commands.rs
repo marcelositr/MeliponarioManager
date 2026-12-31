@@ -126,10 +126,17 @@ pub async fn list_audit_records(
     pool: State<'_, SqlitePool>,
     entity_type: String,
     entity_id: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<AuditRecord>, String> {
-    audit::list_by_entity(&pool, &entity_type, &entity_id)
-        .await
-        .map_err(message)
+    audit::list_by_entity(
+        &pool,
+        &entity_type,
+        &entity_id,
+        crate::repository::Page::from_options(limit, offset),
+    )
+    .await
+    .map_err(message)
 }
 
 #[tauri::command]

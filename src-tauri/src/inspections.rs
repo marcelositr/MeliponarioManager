@@ -45,19 +45,23 @@ fn required(value: &str, field: &str) -> Result<String, AppError> {
     if value.is_empty() {
         return Err(AppError::Validation(format!("{field} é obrigatório.")));
     }
+    crate::repository::ensure_text_limit(value, field)?;
     Ok(value.to_owned())
 }
 
-fn optional(value: &Option<String>) -> Option<String> {
-    value
+fn optional(value: &Option<String>) -> Result<Option<String>, AppError> {
+    let value = value
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
+        .filter(|value| !value.is_empty());
+    if let Some(value) = value {
+        crate::repository::ensure_text_limit(value, "Notas")?;
+    }
+    Ok(value.map(ToOwned::to_owned))
 }
 
 fn strength(value: &Option<String>) -> Result<String, AppError> {
-    let value = optional(value).unwrap_or_else(|| "unknown".to_owned());
+    let value = optional(value)?.unwrap_or_else(|| "unknown".to_owned());
     match value.as_str() {
         "strong" | "medium" | "weak" | "unknown" => Ok(value),
         _ => Err(AppError::Validation(
@@ -99,14 +103,7 @@ pub(crate) async fn create_tx(
         return Err(AppError::NotFound("Colônia não encontrada.".to_owned()));
     }
 
-    let inspected_at = match optional(&input.inspected_at) {
-        Some(value) => value,
-        None => {
-            sqlx::query_scalar::<_, String>("SELECT CURRENT_TIMESTAMP")
-                .fetch_one(&mut **tx)
-                .await?
-        }
-    };
+    let inspected_at = crate::time::fact_time_tx(tx, &input.inspected_at, "Inspeção").await?;
 
     let box_id: Option<String> = sqlx::query_scalar::<_, String>(
         "SELECT box_id
@@ -137,13 +134,13 @@ pub(crate) async fn create_tx(
     .bind(inspected_at)
     .bind(inspection_strength)
     .bind(input.queen_present)
-    .bind(optional(&input.laying_status))
-    .bind(optional(&input.food_reserves))
-    .bind(optional(&input.brood_status))
-    .bind(optional(&input.pests_notes))
-    .bind(optional(&input.observations))
-    .bind(optional(&input.actions_taken))
-    .bind(optional(&input.next_inspection_at))
+    .bind(optional(&input.laying_status)?)
+    .bind(optional(&input.food_reserves)?)
+    .bind(optional(&input.brood_status)?)
+    .bind(optional(&input.pests_notes)?)
+    .bind(optional(&input.observations)?)
+    .bind(optional(&input.actions_taken)?)
+    .bind(optional(&input.next_inspection_at)?)
     .execute(&mut **tx)
     .await?;
 
@@ -152,7 +149,7 @@ pub(crate) async fn create_tx(
 
 #[cfg(test)]
 pub async fn create(pool: &SqlitePool, input: CreateInspection) -> Result<Inspection, AppError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let record = create_tx(&mut tx, input).await?;
     tx.commit().await?;
     Ok(record)
@@ -161,6 +158,7 @@ pub async fn create(pool: &SqlitePool, input: CreateInspection) -> Result<Inspec
 pub async fn list_by_colony(
     pool: &SqlitePool,
     colony_id: &str,
+    page: crate::repository::Page,
 ) -> Result<Vec<Inspection>, AppError> {
     let colony_id = required(colony_id, "Colônia")?;
 
@@ -173,9 +171,11 @@ pub async fn list_by_colony(
          JOIN colonies c ON c.id = i.colony_id
          LEFT JOIN boxes b ON b.id = i.box_id
          WHERE i.colony_id = ?
-         ORDER BY i.inspected_at DESC, i.created_at DESC",
+         ORDER BY i.inspected_at DESC, i.created_at DESC LIMIT ? OFFSET ?",
     )
     .bind(colony_id)
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }

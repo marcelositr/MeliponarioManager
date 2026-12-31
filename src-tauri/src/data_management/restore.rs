@@ -306,17 +306,31 @@ pub(super) async fn validate_restore_source(
     if source.is_dir() {
         let database = source.join(DATABASE_FILE);
         let validation = validate_database(&database).await?;
-        let database_sha256 = sha256_file(&database)?;
+        // Hash de banco e mídia fora das threads async (achado 32).
+        let database_sha256 = {
+            let database = database.clone();
+            blocking(move || sha256_file(&database)).await?
+        };
         let manifest_path = source.join(BACKUP_MANIFEST);
         if manifest_path.is_file() {
             let manifest = read_manifest(&manifest_path)?;
-            validate_manifest(
-                source,
-                &manifest,
-                validation.schema_version,
-                &database_sha256,
-                &validation.referenced_assets,
-            )?;
+            {
+                let source = source.to_path_buf();
+                let manifest = manifest.clone();
+                let schema_version = validation.schema_version;
+                let database_sha256 = database_sha256.clone();
+                let referenced_assets = validation.referenced_assets.clone();
+                blocking(move || {
+                    validate_manifest(
+                        &source,
+                        &manifest,
+                        schema_version,
+                        &database_sha256,
+                        &referenced_assets,
+                    )
+                })
+                .await?;
+            }
             return Ok(ValidatedRestoreSource {
                 database,
                 media: Some(source.join(MEDIA_ROOT)),
@@ -331,10 +345,13 @@ pub(super) async fn validate_restore_source(
         let media = source.join(MEDIA_ROOT);
         let media = media.is_dir().then_some(media);
         if let Some(media_root) = &media {
-            let actual = collect_assets(media_root)?
-                .into_iter()
-                .map(|asset| format!("{MEDIA_ROOT}/{}", asset.relative_path))
-                .collect::<BTreeSet<_>>();
+            let actual = {
+                let media_root = media_root.clone();
+                blocking(move || collect_assets(&media_root)).await?
+            }
+            .into_iter()
+            .map(|asset| format!("{MEDIA_ROOT}/{}", asset.relative_path))
+            .collect::<BTreeSet<_>>();
             for referenced in &validation.referenced_assets {
                 if !actual.contains(referenced) {
                     return Err(format!(
@@ -353,7 +370,10 @@ pub(super) async fn validate_restore_source(
     }
 
     let validation = validate_database(source).await?;
-    let database_sha256 = sha256_file(source)?;
+    let database_sha256 = {
+        let source = source.to_path_buf();
+        blocking(move || sha256_file(&source)).await?
+    };
     Ok(ValidatedRestoreSource {
         database: source.to_path_buf(),
         media: None,
@@ -449,34 +469,43 @@ pub(super) async fn stage_restore_at(
     // Monta o conjunto em diretório temporário; o journal é o marcador de
     // conclusão e só é escrito depois de banco+mídia sincronizados.
     let temp_dir = data_dir.join(format!(".restore-stage-tmp-{}", Uuid::new_v4()));
-    let staged = (|| -> Result<RestoreJournal, String> {
-        fs::create_dir_all(&temp_dir)
-            .map_err(|_| "Não foi possível preparar a restauração.".to_owned())?;
-        let pending_db = temp_dir.join(DATABASE_FILE);
-        fs::copy(&validated.database, &pending_db)
-            .map_err(|_| "Não foi possível preparar o banco para restauração.".to_owned())?;
-        sync_file(&pending_db)?;
-        if sha256_file(&pending_db)? != validated.database_sha256 {
-            return Err("O banco preparado para restauração não confere com a origem.".to_owned());
-        }
-        if let Some(media) = validated.media.as_ref() {
-            copy_tree(media, &temp_dir.join(MEDIA_ROOT))?;
-        }
-        if let Some(manifest) = validated.manifest.as_ref() {
-            let bytes = serde_json::to_vec_pretty(manifest)
-                .map_err(|_| "Não foi possível preparar o manifest da restauração.".to_owned())?;
-            write_file_atomically(&temp_dir.join(BACKUP_MANIFEST), &bytes)?;
-        }
-        sync_dir(&temp_dir)?;
-        Ok(RestoreJournal {
-            phase: "staged".to_owned(),
-            includes_media: validated.media.is_some(),
-            legacy: validated.is_legacy(),
-            schema_version: validated.schema_version,
-            database_sha256: validated.database_sha256.clone(),
-            safety_dir: None,
+    // Cópia + hash do conjunto staged fora das threads async (achado 32).
+    let staged = {
+        let temp_dir = temp_dir.clone();
+        let validated = validated.clone();
+        blocking(move || -> Result<RestoreJournal, String> {
+            fs::create_dir_all(&temp_dir)
+                .map_err(|_| "Não foi possível preparar a restauração.".to_owned())?;
+            let pending_db = temp_dir.join(DATABASE_FILE);
+            fs::copy(&validated.database, &pending_db)
+                .map_err(|_| "Não foi possível preparar o banco para restauração.".to_owned())?;
+            sync_file(&pending_db)?;
+            if sha256_file(&pending_db)? != validated.database_sha256 {
+                return Err(
+                    "O banco preparado para restauração não confere com a origem.".to_owned(),
+                );
+            }
+            if let Some(media) = validated.media.as_ref() {
+                copy_tree(media, &temp_dir.join(MEDIA_ROOT))?;
+            }
+            if let Some(manifest) = validated.manifest.as_ref() {
+                let bytes = serde_json::to_vec_pretty(manifest).map_err(|_| {
+                    "Não foi possível preparar o manifest da restauração.".to_owned()
+                })?;
+                write_file_atomically(&temp_dir.join(BACKUP_MANIFEST), &bytes)?;
+            }
+            sync_dir(&temp_dir)?;
+            Ok(RestoreJournal {
+                phase: "staged".to_owned(),
+                includes_media: validated.media.is_some(),
+                legacy: validated.is_legacy(),
+                schema_version: validated.schema_version,
+                database_sha256: validated.database_sha256.clone(),
+                safety_dir: None,
+            })
         })
-    })();
+        .await
+    };
     let journal = match staged {
         Ok(journal) => journal,
         Err(error) => {
@@ -496,7 +525,8 @@ pub(super) async fn stage_restore_at(
     if let Err(error) = fs::rename(&temp_dir, &pending_dir) {
         let _ = fs::rename(&trash_dir, &pending_dir);
         let _ = fs::remove_dir_all(&temp_dir);
-        return Err(format!("Não foi possível preparar a restauração: {error}"));
+        eprintln!("preparar restauração: {error}");
+        return Err("Não foi possível preparar a restauração.".to_owned());
     }
     write_journal(data_dir, &journal)?;
     sync_dir(data_dir)?;
@@ -552,7 +582,10 @@ async fn create_safety_backup(
                 "Não foi possível preservar o banco atual antes da restauração.".to_owned()
             })?;
         let target = safety_dir.join(DATABASE_FILE);
-        let target_string = target.to_string_lossy().into_owned();
+        let target_string = target
+            .to_str()
+            .ok_or_else(|| "O caminho dos dados contém caracteres não suportados.".to_owned())?
+            .to_owned();
         let vacuum = sqlx::query("VACUUM INTO ?")
             .bind(target_string)
             .execute(&pool)
@@ -583,13 +616,26 @@ async fn create_safety_backup(
             }
         }
     }
-    if current_media.is_dir() {
-        copy_tree(current_media, &safety_dir.join(MEDIA_ROOT))?;
-    } else {
-        fs::create_dir_all(safety_dir.join(MEDIA_ROOT))
-            .map_err(|_| "Não foi possível preservar a área de arquivos atual.".to_owned())?;
+    {
+        let current_media = current_media.to_path_buf();
+        let safety_dir = safety_dir.clone();
+        blocking(move || {
+            if current_media.is_dir() {
+                copy_tree(&current_media, &safety_dir.join(MEDIA_ROOT))?;
+            } else {
+                fs::create_dir_all(safety_dir.join(MEDIA_ROOT)).map_err(|_| {
+                    "Não foi possível preservar a área de arquivos atual.".to_owned()
+                })?;
+            }
+            sync_dir(&safety_dir)
+        })
+        .await?;
     }
-    sync_dir(&safety_dir)?;
+    prune_old_artifacts(
+        &data_dir.join("backups"),
+        "pre-restore-",
+        SAFETY_BACKUP_RETENTION,
+    );
     Ok(safety_dir)
 }
 

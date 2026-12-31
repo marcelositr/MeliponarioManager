@@ -1,3 +1,4 @@
+export type PageParams = { limit?: number; offset?: number };
 export type View =
   | "dashboard"
   | "agenda"
@@ -34,7 +35,7 @@ export type GenealogyNode = { colonyId: string; code: string; motherColonyId?: s
 export type ColonyMovement = { id: string; colonyId: string; colonyCode: string; movementType: string; movedAt: string; fromMeliponaryId: string; fromMeliponaryName: string; toMeliponaryId?: string | null; toMeliponaryName?: string | null; fromBoxId?: string | null; fromBoxCode?: string | null; toBoxId?: string | null; toBoxCode?: string | null; destination?: string | null; documentReference?: string | null; notes?: string | null; createdAt: string };
 export type MovementDocument = { id: string; movementId: string; colonyId: string; colonyCode: string; movementType: string; movedAt: string; documentType: string; referenceNumber: string; sourceSystem?: string | null; issuer?: string | null; issuedAt?: string | null; validUntil?: string | null; filePath?: string | null; notes?: string | null; createdAt: string };
 export type BoxMaintenance = { id: string; boxId: string; boxCode: string; colonyId?: string | null; colonyCode?: string | null; maintainedAt: string; maintenanceType: string; description?: string | null; performedBy?: string | null; cost?: number | null; nextMaintenanceAt?: string | null; createdAt: string };
-export type BoxStateRecord = { id: string; boxId: string; boxCode: string; occurredAt: string; previousStatus: string; newStatus: string; reason?: string | null; notes?: string | null; createdAt: string };
+export type BoxStateRecord = { id: string; boxId: string; boxCode: string; occurredAt: string; previousStatus: string; newStatus: string; reason?: string | null; notes?: string | null; reversedAt?: string | null; reversalReason?: string | null; createdAt: string };
 export type ColonyLifecycleRecord = { id: string; colonyId: string; colonyCode: string; boxId?: string | null; boxCode?: string | null; action: string; occurredAt: string; previousStatus: string; newStatus: string; reason?: string | null; notes?: string | null; createdAt: string };
 export type AuditRecord = { id: string; entityType: string; entityId: string; action: string; changedAt: string; reason: string; actor?: string | null; beforeJson?: string | null; afterJson?: string | null; createdAt: string };
 export type RecordAdminState = { entityType: string; entityId: string; correctedAt?: string | null; voidedAt?: string | null; voidReason?: string | null; reversedAt?: string | null; reversalReason?: string | null };

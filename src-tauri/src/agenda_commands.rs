@@ -28,7 +28,7 @@ pub async fn list_tasks(
     pool: State<'_, SqlitePool>,
     query: TaskQuery,
 ) -> Result<Vec<ScheduledTask>, String> {
-    agenda::reconcile_all(&pool).await.map_err(message)?;
+    // Leitura não escreve: reconcile roda no startup e nas mutações (achado 31).
     agenda::list(&pool, query).await.map_err(message)
 }
 
@@ -45,7 +45,6 @@ pub async fn get_agenda_summary(
     pool: State<'_, SqlitePool>,
     meliponary_id: Option<String>,
 ) -> Result<AgendaSummary, String> {
-    agenda::reconcile_all(&pool).await.map_err(message)?;
     agenda::summary(&pool, meliponary_id.as_deref())
         .await
         .map_err(message)

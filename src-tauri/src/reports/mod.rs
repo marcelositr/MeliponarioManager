@@ -264,12 +264,15 @@ pub struct CsvExportResult {
     pub row_count: usize,
 }
 
-fn optional(value: &Option<String>) -> Option<String> {
-    value
+fn optional(value: &Option<String>) -> Result<Option<String>, AppError> {
+    let value = value
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
+        .filter(|value| !value.is_empty());
+    if let Some(value) = value {
+        crate::repository::ensure_text_limit(value, "Notas")?;
+    }
+    Ok(value.map(ToOwned::to_owned))
 }
 
 pub(crate) async fn resolve_filter(
@@ -285,7 +288,7 @@ pub(crate) async fn resolve_filter(
         ));
     }
 
-    let meliponary_id = optional(&filter.meliponary_id);
+    let meliponary_id = optional(&filter.meliponary_id)?;
     let meliponary_name = if let Some(id) = meliponary_id.as_deref() {
         sqlx::query_scalar::<_, String>("SELECT name FROM meliponaries WHERE id = ?")
             .bind(id)

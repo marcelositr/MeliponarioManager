@@ -36,11 +36,9 @@ pub async fn complete(
     input: CompleteTransport,
 ) -> Result<TransportReturn, AppError> {
     let movement_id = required(&input.movement_id, "Transporte")?;
-    let returned_at = required(
-        input.returned_at.as_deref().unwrap_or_default(),
-        "Data de retorno",
-    )?;
-    let notes = optional(&input.notes);
+    let returned_at =
+        crate::time::fact_time(pool, &input.returned_at, "Retorno do transporte").await?;
+    let notes = optional(&input.notes)?;
 
     let movement: Option<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT movement_type, moved_at, voided_at, reversed_at
@@ -85,7 +83,7 @@ pub async fn complete(
     }
 
     let id = Uuid::new_v4().to_string();
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query(
         "INSERT INTO transport_returns (id, movement_id, returned_at, notes)
          VALUES (?, ?, ?, ?)",
@@ -155,7 +153,7 @@ pub async fn reopen(pool: &SqlitePool, movement_id: &str, reason: &str) -> Resul
         ));
     }
 
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let reversed_at: String =
         sqlx::query_scalar("SELECT strftime('%Y-%m-%d %H:%M:%S', 'now', 'localtime')")
             .fetch_one(&mut *tx)

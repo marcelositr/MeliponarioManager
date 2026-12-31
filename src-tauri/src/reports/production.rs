@@ -11,9 +11,9 @@ pub(super) async fn production_report(
     input: &ProductionReportInput,
 ) -> Result<ProductionReport, AppError> {
     let filter = resolve_filter(pool, &input.filter).await?;
-    let species_id = optional(&input.species_id);
-    let colony_id = optional(&input.colony_id);
-    let product_type = optional(&input.product_type);
+    let species_id = optional(&input.species_id)?;
+    let colony_id = optional(&input.colony_id)?;
+    let product_type = optional(&input.product_type)?;
 
     if let Some(id) = colony_id.as_deref() {
         let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM colonies WHERE id = ?)")

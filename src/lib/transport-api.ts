@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { PageParams } from "../types";
 
 export type TransportReturn = {
   id: string;
@@ -24,8 +25,12 @@ export type ReopenTransportInput = {
 export const completeTransport = (input: CompleteTransportInput) =>
   invoke<TransportReturn>("complete_transport", { input });
 
-export const listTransportReturns = (colonyId: string) =>
-  invoke<TransportReturn[]>("list_transport_returns", { colonyId });
+export const listTransportReturns = (colonyId: string, page?: PageParams) =>
+  invoke<TransportReturn[]>("list_transport_returns", {
+    colonyId,
+    limit: page?.limit,
+    offset: page?.offset,
+  });
 
 export const reopenTransport = (input: ReopenTransportInput) =>
   invoke<void>("reopen_transport", { input });

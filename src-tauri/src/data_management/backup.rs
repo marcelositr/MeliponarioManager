@@ -59,18 +59,31 @@ pub(super) async fn create_backup_at(
         fs::create_dir_all(&temp_dir)
             .map_err(|_| "Não foi possível criar a pasta do backup.".to_owned())?;
         let target_db = temp_dir.join(DATABASE_FILE);
-        let target_db_string = target_db.to_string_lossy().into_owned();
+        let target_db_string = target_db
+            .to_str()
+            .ok_or_else(|| "O caminho dos dados contém caracteres não suportados.".to_owned())?
+            .to_owned();
         sqlx::query("VACUUM INTO ?")
             .bind(target_db_string)
             .execute(pool)
             .await
             .map_err(|_| "Não foi possível criar a cópia consistente do banco.".to_owned())?;
-        sync_file(&target_db)?;
-        copy_tree(&data_dir.join(MEDIA_ROOT), &temp_dir.join(MEDIA_ROOT))?;
         let schema_version = database_schema_version(pool).await?;
-        let database_sha256 = sha256_file(&target_db)?;
-        let manifest =
-            write_backup_manifest(&temp_dir, created_at, schema_version, database_sha256)?;
+        // Cópia da mídia + hashes fora das threads async (achado 32),
+        // ainda sob a trava exclusiva de mutação.
+        let manifest = {
+            let temp_dir = temp_dir.clone();
+            let media_source = data_dir.join(MEDIA_ROOT);
+            let created_at = created_at.to_owned();
+            blocking(move || {
+                let target_db = temp_dir.join(DATABASE_FILE);
+                sync_file(&target_db)?;
+                copy_tree(&media_source, &temp_dir.join(MEDIA_ROOT))?;
+                let database_sha256 = sha256_file(&target_db)?;
+                write_backup_manifest(&temp_dir, &created_at, schema_version, database_sha256)
+            })
+            .await?
+        };
         // Valida o backup recém-montado com as mesmas regras da restauração,
         // incluindo referências do banco × manifest, antes de publicá-lo.
         super::restore::validate_restore_source(&temp_dir).await?;
@@ -102,6 +115,7 @@ pub async fn create_full_backup(
         .join("backups")
         .join(format!("backup-{created_at}-{}", &suffix[..8]));
     create_backup_at(&pool, &data_dir, &target_dir, &created_at).await?;
+    prune_old_artifacts(&data_dir.join("backups"), "backup-", BACKUP_RETENTION);
     Ok(GeneratedArtifact {
         kind: "backup".to_owned(),
         path: target_dir.to_string_lossy().into_owned(),

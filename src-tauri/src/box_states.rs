@@ -32,15 +32,19 @@ fn required(value: &str, field: &str) -> Result<String, AppError> {
     if value.is_empty() {
         return Err(AppError::Validation(format!("{field} é obrigatório.")));
     }
+    crate::repository::ensure_text_limit(value, field)?;
     Ok(value.to_owned())
 }
 
-fn optional(value: &Option<String>) -> Option<String> {
-    value
+fn optional(value: &Option<String>) -> Result<Option<String>, AppError> {
+    let value = value
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
+        .filter(|value| !value.is_empty());
+    if let Some(value) = value {
+        crate::repository::ensure_text_limit(value, "Notas")?;
+    }
+    Ok(value.map(ToOwned::to_owned))
 }
 
 fn transition_allowed(previous: &str, next: &str) -> bool {
@@ -74,11 +78,12 @@ pub async fn change(pool: &SqlitePool, input: ChangeBoxState) -> Result<BoxState
             "Estado de caixa inválido. Use active, maintenance ou retired.".to_owned(),
         ));
     }
-    let occurred_at = time::normalize_or_now(pool, &input.occurred_at, false).await?;
-    let reason = optional(&input.reason);
-    let notes = optional(&input.notes);
+    let occurred_at =
+        time::fact_time(pool, &input.occurred_at, "Mudança de estado da caixa").await?;
+    let reason = optional(&input.reason)?;
+    let notes = optional(&input.notes)?;
 
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let current_status: Option<String> =
         sqlx::query_scalar("SELECT status FROM boxes WHERE id = ?")
             .bind(&box_id)
@@ -130,11 +135,13 @@ pub async fn change(pool: &SqlitePool, input: ChangeBoxState) -> Result<BoxState
         }
     }
 
-    sqlx::query("UPDATE boxes SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-        .bind(&new_status)
-        .bind(&box_id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE boxes SET status = ?, updated_at = datetime('now','localtime') WHERE id = ?",
+    )
+    .bind(&new_status)
+    .bind(&box_id)
+    .execute(&mut *tx)
+    .await?;
 
     let id = Uuid::new_v4().to_string();
     sqlx::query(
@@ -157,7 +164,11 @@ pub async fn change(pool: &SqlitePool, input: ChangeBoxState) -> Result<BoxState
     get(pool, &id).await
 }
 
-pub async fn list_by_box(pool: &SqlitePool, box_id: &str) -> Result<Vec<BoxStateRecord>, AppError> {
+pub async fn list_by_box(
+    pool: &SqlitePool,
+    box_id: &str,
+    page: crate::repository::Page,
+) -> Result<Vec<BoxStateRecord>, AppError> {
     let box_id = required(box_id, "Caixa")?;
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM boxes WHERE id = ?)")
         .bind(&box_id)
@@ -173,9 +184,11 @@ pub async fn list_by_box(pool: &SqlitePool, box_id: &str) -> Result<Vec<BoxState
          FROM box_state_records r
          JOIN boxes b ON b.id = r.box_id
          WHERE r.box_id = ?
-         ORDER BY r.occurred_at DESC, r.created_at DESC, r.id DESC",
+         ORDER BY r.occurred_at DESC, r.created_at DESC, r.id DESC LIMIT ? OFFSET ?",
     )
     .bind(box_id)
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }
@@ -254,7 +267,13 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(list_by_box(&pool, "b1").await.unwrap().len(), 2);
+        assert_eq!(
+            list_by_box(&pool, "b1", crate::repository::Page::default())
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
         assert!(change(
             &pool,
             ChangeBoxState {

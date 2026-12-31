@@ -60,15 +60,19 @@ fn required(value: &str, field: &str) -> Result<String, AppError> {
     if value.is_empty() {
         return Err(AppError::Validation(format!("{field} é obrigatório.")));
     }
+    crate::repository::ensure_text_limit(value, field)?;
     Ok(value.to_owned())
 }
 
-fn optional(value: &Option<String>) -> Option<String> {
-    value
+fn optional(value: &Option<String>) -> Result<Option<String>, AppError> {
+    let value = value
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
+        .filter(|value| !value.is_empty());
+    if let Some(value) = value {
+        crate::repository::ensure_text_limit(value, "Notas")?;
+    }
+    Ok(value.map(ToOwned::to_owned))
 }
 
 async fn colony_exists(pool: &SqlitePool, colony_id: &str) -> Result<bool, AppError> {
@@ -122,7 +126,7 @@ pub async fn create(pool: &SqlitePool, input: CreateColonyEvent) -> Result<Colon
         return Err(AppError::Validation("Tipo de evento inválido.".to_owned()));
     }
 
-    let severity = optional(&input.severity).unwrap_or_else(|| "info".to_owned());
+    let severity = optional(&input.severity)?.unwrap_or_else(|| "info".to_owned());
     if !SEVERITIES.contains(&severity.as_str()) {
         return Err(AppError::Validation(
             "Nível do evento inválido. Use info, attention ou critical.".to_owned(),
@@ -133,14 +137,7 @@ pub async fn create(pool: &SqlitePool, input: CreateColonyEvent) -> Result<Colon
         return Err(AppError::NotFound("Colônia não encontrada.".to_owned()));
     }
 
-    let occurred_at = match optional(&input.occurred_at) {
-        Some(value) => value,
-        None => {
-            sqlx::query_scalar::<_, String>("SELECT CURRENT_TIMESTAMP")
-                .fetch_one(pool)
-                .await?
-        }
-    };
+    let occurred_at = crate::time::fact_time(pool, &input.occurred_at, "Evento").await?;
     let box_id = box_at(pool, &colony_id, &occurred_at).await?;
     let id = Uuid::new_v4().to_string();
 
@@ -154,8 +151,8 @@ pub async fn create(pool: &SqlitePool, input: CreateColonyEvent) -> Result<Colon
     .bind(box_id)
     .bind(event_type)
     .bind(occurred_at)
-    .bind(optional(&input.title))
-    .bind(optional(&input.details))
+    .bind(optional(&input.title)?)
+    .bind(optional(&input.details)?)
     .bind(severity)
     .execute(pool)
     .await?;
@@ -166,6 +163,7 @@ pub async fn create(pool: &SqlitePool, input: CreateColonyEvent) -> Result<Colon
 pub async fn list_events_by_colony(
     pool: &SqlitePool,
     colony_id: &str,
+    page: crate::repository::Page,
 ) -> Result<Vec<ColonyEvent>, AppError> {
     let colony_id = required(colony_id, "Colônia")?;
     if !colony_exists(pool, &colony_id).await? {
@@ -179,9 +177,11 @@ pub async fn list_events_by_colony(
          JOIN colonies c ON c.id = e.colony_id
          LEFT JOIN boxes b ON b.id = e.box_id
          WHERE e.colony_id = ?
-         ORDER BY e.occurred_at DESC, e.created_at DESC",
+         ORDER BY e.occurred_at DESC, e.created_at DESC LIMIT ? OFFSET ?",
     )
     .bind(colony_id)
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }

@@ -70,7 +70,9 @@ pub async fn analyze_species_csv(
     source_path: String,
 ) -> Result<SpeciesImportPreview, String> {
     let path = validate_source_path(&source_path)?;
-    let bytes = fs::read(&path).map_err(|error| format!("Não foi possível ler o CSV: {error}"))?;
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|_| "Não foi possível ler o arquivo CSV selecionado.".to_owned())?;
     let rows = parse_csv(&bytes)?;
     let existing = load_existing(&pool).await?;
     Ok(build_preview(&path, rows, &existing))
@@ -82,16 +84,21 @@ pub async fn import_species_csv(
     source_path: String,
 ) -> Result<SpeciesImportResult, String> {
     let path = validate_source_path(&source_path)?;
-    let bytes = fs::read(&path).map_err(|error| format!("Não foi possível ler o CSV: {error}"))?;
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|_| "Não foi possível ler o arquivo CSV selecionado.".to_owned())?;
     let rows = parse_csv(&bytes)?;
 
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|_| "Não foi possível acessar os dados locais.".to_owned())?;
     let existing = sqlx::query_as::<_, ExistingSpecies>(
         "SELECT common_name, scientific_name, genus FROM species",
     )
     .fetch_all(&mut *tx)
     .await
-    .map_err(|error| error.to_string())?;
+    .map_err(|_| "Não foi possível acessar os dados locais.".to_owned())?;
 
     let (statuses, new_rows, duplicate_rows, invalid_rows) = classify_rows(&rows, &existing);
     if invalid_rows > 0 {
@@ -116,12 +123,14 @@ pub async fn import_species_csv(
         .bind(&row.notes)
         .execute(&mut *tx)
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|_| "Não foi possível acessar os dados locais.".to_owned())?;
         imported_rows += 1;
     }
 
     debug_assert_eq!(imported_rows, new_rows);
-    tx.commit().await.map_err(|error| error.to_string())?;
+    tx.commit()
+        .await
+        .map_err(|_| "Não foi possível acessar os dados locais.".to_owned())?;
 
     Ok(SpeciesImportResult {
         total_rows: rows.len(),
@@ -145,8 +154,8 @@ fn validate_source_path(source_path: &str) -> Result<std::path::PathBuf, String>
         return Err("A importação de espécies aceita somente arquivos .csv.".to_owned());
     }
 
-    let metadata =
-        fs::metadata(path).map_err(|error| format!("Não foi possível acessar o CSV: {error}"))?;
+    let metadata = fs::metadata(path)
+        .map_err(|_| "Não foi possível acessar o arquivo CSV selecionado.".to_owned())?;
     if !metadata.is_file() {
         return Err("O caminho selecionado não é um arquivo CSV válido.".to_owned());
     }
@@ -161,7 +170,7 @@ async fn load_existing(pool: &SqlitePool) -> Result<Vec<ExistingSpecies>, String
     sqlx::query_as::<_, ExistingSpecies>("SELECT common_name, scientific_name, genus FROM species")
         .fetch_all(pool)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|_| "Não foi possível acessar os dados locais.".to_owned())
 }
 
 fn build_preview(
@@ -271,15 +280,16 @@ fn parse_csv(bytes: &[u8]) -> Result<Vec<ParsedSpeciesRow>, String> {
 
     let headers = reader
         .headers()
-        .map_err(|error| format!("Cabeçalho CSV inválido: {error}"))?
+        .map_err(|_| "Cabeçalho CSV inválido. Confira o formato do arquivo.".to_owned())?
         .clone();
     let columns = HeaderColumns::from_headers(&headers)?;
 
     let mut rows = Vec::new();
     for (index, record) in reader.records().enumerate() {
         let row_number = index + 2;
-        let record =
-            record.map_err(|error| format!("CSV inválido na linha {row_number}: {error}"))?;
+        let record = record.map_err(|_error| {
+            format!("CSV inválido na linha {row_number}. Confira o formato do arquivo.")
+        })?;
         let common_name = field(&record, columns.common_name).unwrap_or_default();
         let scientific_name = columns
             .scientific_name

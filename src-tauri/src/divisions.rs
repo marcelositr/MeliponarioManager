@@ -47,19 +47,23 @@ fn required(value: &str, field: &str) -> Result<String, AppError> {
     if value.is_empty() {
         return Err(AppError::Validation(format!("{field} é obrigatório.")));
     }
+    crate::repository::ensure_text_limit(value, field)?;
     Ok(value.to_owned())
 }
 
-fn optional(value: &Option<String>) -> Option<String> {
-    value
+fn optional(value: &Option<String>) -> Result<Option<String>, AppError> {
+    let value = value
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
+        .filter(|value| !value.is_empty());
+    if let Some(value) = value {
+        crate::repository::ensure_text_limit(value, "Notas")?;
+    }
+    Ok(value.map(ToOwned::to_owned))
 }
 
 fn division_result(value: &Option<String>) -> Result<String, AppError> {
-    let value = optional(value).unwrap_or_else(|| "successful".to_owned());
+    let value = optional(value)?.unwrap_or_else(|| "successful".to_owned());
     if RESULTS.contains(&value.as_str()) {
         Ok(value)
     } else {
@@ -96,7 +100,7 @@ async fn get(pool: &SqlitePool, id: &str) -> Result<ColonyDivision, AppError> {
 pub async fn create(pool: &SqlitePool, input: CreateDivision) -> Result<ColonyDivision, AppError> {
     let parent_colony_id = required(&input.parent_colony_id, "Colônia mãe")?;
     let result = division_result(&input.result)?;
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
     let parent: Option<(String, String, String, String)> = sqlx::query_as(
         "SELECT meliponary_id, species_id, code, status
@@ -116,14 +120,7 @@ pub async fn create(pool: &SqlitePool, input: CreateDivision) -> Result<ColonyDi
         ));
     }
 
-    let performed_at = match optional(&input.performed_at) {
-        Some(value) => value,
-        None => {
-            sqlx::query_scalar::<_, String>("SELECT CURRENT_TIMESTAMP")
-                .fetch_one(&mut *tx)
-                .await?
-        }
-    };
+    let performed_at = crate::time::fact_time_tx(&mut tx, &input.performed_at, "Divisão").await?;
 
     let source_box_id: Option<String> = sqlx::query_scalar(
         "SELECT box_id
@@ -140,7 +137,7 @@ pub async fn create(pool: &SqlitePool, input: CreateDivision) -> Result<ColonyDi
     .fetch_optional(&mut *tx)
     .await?;
 
-    let daughter_code = optional(&input.daughter_code);
+    let daughter_code = optional(&input.daughter_code)?;
     let daughter_colony_id = if result == "failed" {
         if daughter_code.is_some() {
             return Err(AppError::Validation(
@@ -186,7 +183,7 @@ pub async fn create(pool: &SqlitePool, input: CreateDivision) -> Result<ColonyDi
         .bind(origin_notes)
         .bind(&performed_at)
         .bind(&parent_colony_id)
-        .bind(optional(&input.daughter_notes))
+        .bind(optional(&input.daughter_notes)?)
         .execute(&mut *tx)
         .await?;
 
@@ -206,7 +203,7 @@ pub async fn create(pool: &SqlitePool, input: CreateDivision) -> Result<ColonyDi
     .bind(&source_box_id)
     .bind(&performed_at)
     .bind(&result)
-    .bind(optional(&input.notes))
+    .bind(optional(&input.notes)?)
     .execute(&mut *tx)
     .await?;
 
@@ -217,6 +214,7 @@ pub async fn create(pool: &SqlitePool, input: CreateDivision) -> Result<ColonyDi
 pub async fn list_by_colony(
     pool: &SqlitePool,
     colony_id: &str,
+    page: crate::repository::Page,
 ) -> Result<Vec<ColonyDivision>, AppError> {
     let colony_id = required(colony_id, "Colônia")?;
 
@@ -246,10 +244,12 @@ pub async fn list_by_colony(
          LEFT JOIN colonies daughter ON daughter.id = d.daughter_colony_id
          LEFT JOIN boxes b ON b.id = d.source_box_id
          WHERE d.parent_colony_id = ? OR d.daughter_colony_id = ?
-         ORDER BY d.performed_at DESC, d.created_at DESC",
+         ORDER BY d.performed_at DESC, d.created_at DESC LIMIT ? OFFSET ?",
     )
     .bind(&colony_id)
     .bind(&colony_id)
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(pool)
     .await?)
 }

@@ -6,11 +6,11 @@ pub async fn place_colony(
 ) -> Result<ColonyBoxOccupancy, AppError> {
     let colony_id = required(&input.colony_id, "Colônia")?;
     let box_id = required(&input.box_id, "Caixa")?;
-    let started_at = match optional(&input.started_at) {
+    let started_at = match optional(&input.started_at)? {
         Some(value) => time::normalize(&value, false)?,
         None => time::local_now(pool).await?,
     };
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
     let colony_context: Option<(String, Option<String>)> = sqlx::query_as(
         "SELECT c.meliponary_id, m.archived_at
@@ -126,13 +126,13 @@ pub async fn place_colony(
     .bind(&colony_id)
     .bind(&box_id)
     .bind(&started_at)
-    .bind(optional(&input.reason))
-    .bind(optional(&input.notes))
+    .bind(optional(&input.reason)?)
+    .bind(optional(&input.notes)?)
     .execute(&mut *tx)
     .await?;
 
     let audit_reason =
-        optional(&input.reason).unwrap_or_else(|| "Alteração de ocupação de caixa".to_owned());
+        optional(&input.reason)?.unwrap_or_else(|| "Alteração de ocupação de caixa".to_owned());
     audit::record_tx(
         &mut tx,
         "box_occupancy",

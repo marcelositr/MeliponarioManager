@@ -54,7 +54,7 @@ pub async fn overview(p: &SqlitePool) -> Result<DashboardOverview, AppError> {
         inspection_strengths,
         occupied_boxes,
         free_boxes,
-        alerts: alerts::list(p).await?,
+        alerts: alerts::list(p, crate::repository::Page::default()).await?,
         recent_production,
         recent_movements,
     })

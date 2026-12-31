@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { PageParams } from "../types";
 
 export type ManagedAttachment = {
   id: string;
@@ -38,8 +39,12 @@ export function importMeliponaryAttachment(input: { meliponaryId: string; source
   return invoke<ManagedAttachment>("import_meliponary_attachment", { input });
 }
 
-export function listMeliponaryAttachments(meliponaryId: string) {
-  return invoke<ManagedAttachment[]>("list_meliponary_attachments", { meliponaryId });
+export function listMeliponaryAttachments(meliponaryId: string, page?: PageParams) {
+  return invoke<ManagedAttachment[]>("list_meliponary_attachments", {
+    meliponaryId,
+    limit: page?.limit,
+    offset: page?.offset,
+  });
 }
 
 export function updateMeliponaryAttachment(input: { id: string; description?: string; notes?: string }) {

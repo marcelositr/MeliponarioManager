@@ -30,6 +30,45 @@ pub(crate) const LEGACY_CONFIRMATION_REQUIRED: &str = "LEGACY_CONFIRMATION_REQUI
 /// banco×mídia do backup não muda no meio da cópia (achado 3).
 pub(crate) static MEDIA_MUTATION_LOCK: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 const DATABASE_FILE: &str = "meliponario.db";
+
+/// Achado 32: cópia/hash/escrita pesada fora das threads async.
+pub(super) async fn blocking<T, F>(work: F) -> Result<T, String>
+where
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| "A operação de arquivos foi interrompida.".to_owned())?
+}
+
+/// Achado 32: retenção dos artefatos internos. Mantém os `keep` mais
+/// recentes com o prefixo dado; o resto é removido (best effort).
+pub(super) fn prune_old_artifacts(dir: &Path, prefix: &str, keep: usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut matching: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
+        .filter_map(|entry| {
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            Some((modified, entry.path()))
+        })
+        .collect();
+    matching.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in matching.into_iter().skip(keep) {
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+pub(super) const BACKUP_RETENTION: usize = 5;
+pub(super) const SAFETY_BACKUP_RETENTION: usize = 3;
+pub(super) const EXPORT_RETENTION: usize = 10;
 const MEDIA_ROOT: &str = "media";
 const BACKUP_MANIFEST: &str = "manifest.json";
 
