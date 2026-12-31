@@ -4,7 +4,18 @@ Este arquivo é o ponto de continuidade do trabalho prático no MeliponarioManag
 
 ## Estado em 2026-12-31
 
-Este plano é registro histórico do bloco ACH-001..ACH-011, concluído e integrado: PR #50 mergeado, v0.8.1 publicada em 2026-09-01 e, depois dela, smoke WebDriver estabilizado (#52), dependências de frontend atualizadas (#61), Fase 1 da auditoria profunda de 2026-12-31 (backup/restauração crash-safe e single-instance, #74) e Fase 2 (fila de dependências limpa, #68/#71/#75/#72/#73, Dependabot mensal agrupado). Não há branch de trabalho ativa deste bloco; trabalho novo começa de `main` e registra o próprio plano. Os spot-checks manuais abaixo seguem úteis como conferência humana, sem bloquear integração.
+Este plano é registro histórico do bloco ACH-001..ACH-011, concluído e integrado: PR #50 mergeado, v0.8.1 publicada em 2026-09-01 e, depois dela, smoke WebDriver estabilizado (#52) e dependências de frontend atualizadas (#61).
+
+Em 2026-12-31, uma auditoria profunda levantou 48 apontamentos (4 altos, 21 médios, 23 baixos), todos corrigidos no mesmo dia em 6 fases aprovadas pelo mantenedor, sem nenhum achado de fora:
+
+- **Fase 1 — Perda de dado** (#74): backup/restauração crash-safe com journal retomável e rollback até a base nova abrir e migrar, WAL/SHM tratados junto ao banco, backup consistente banco×mídia com hash no manifest, backup antigo sem manifest só com confirmação explícita na tela, single-instance e snapshot pré-migração.
+- **Fase 2 — Dependências e docs** (#68, #71, #75, #72, #73, #76, #77, #78): fila do Dependabot zerada, audits npm e RustSec verdes, skew Tauri JS×Rust resolvido, Dependabot mensal com grupos só minor/patch e limite de 2 PRs por ecossistema, WORK-PLAN/CHANGELOG/SECURITY sincronizados.
+- **Fase 3 — Backend** (#79): pool SQLite explícito (WAL, `busy_timeout`, `synchronous=FULL`), `BEGIN IMMEDIATE` nas escritas ler-conferir-gravar, índices únicos sobre nome normalizado de meliponário/espécie (migration `0018`), relógio local único sem misturar UTC, fato no futuro bloqueado, validações de domínio fechadas e achados baixos do backend corrigidos.
+- **Fase 4 — Segurança de superfície** (#80): anexo executável importa mas não abre pelo app, confirmação validada no backend para restauração e exclusões duras, teto de foto 25 MiB com magic bytes e anexo 50 MiB, caminho canonicalizado com contenção na área gerenciada, varredura de órfãos/tombstones na abertura e exportações consistentes sem sobrescrita silenciosa.
+- **Fase 5 — Frontend** (#81): `runLatestRequest` nos carregadores por colônia/caixa, Agenda distinguindo falha de mutação de falha de recarregamento, refresh global sequenciado e parcial, filtros de relatório congelados, validação de formulário endurecida, ErrorBoundary, acessibilidade pontual, erro IPC estruturado por código e helpers deduplicados. Na mesma rodada, a CI da `main` foi consertada (#82): o pacote `webkit2gtk-driver` virou `webkitgtk-webdriver` no Ubuntu 26.04 e a imagem foi pinada.
+- **Fase 6 — Testes, CI e fechamento** (#83): testes comportamentais das libs do frontend (`test:ui` de 62 para 100), descoberta automática de testes e workflows, toolchain com fonte única (`rust-toolchain.toml`, Node 22 em `.nvmrc`/`engines`), ranges estreitados, backend exercitado também no Windows em PR e semanalmente, piso de audit mais alto (`npm audit --audit-level=moderate`, `cargo audit --deny unsound --deny yanked`), `SHA256SUMS` junto aos bundles e edition Rust 2021 registrada como decisão consciente.
+
+Fechamento: versão **0.9.0** na `main` (merge `ec6c77b`), CI toda verde — inclusive checks não-required, sem merge por cima de vermelho — e tag `v0.9.0` criada pelo mantenedor em 2026-12-31. Não há branch de trabalho ativa; trabalho novo começa de `main` e registra o próprio plano. Os spot-checks manuais abaixo seguem úteis como conferência humana, sem bloquear integração.
 
 ## Branch de trabalho (histórico)
 
@@ -101,38 +112,38 @@ Estes pontos dependem do ambiente desktop real ou de dados locais do usuário. A
 
 #### Inicialização e navegação
 
-- [ ] Iniciar a aplicação com a base real existente em uma rodada final controlada.
-- [ ] Confirmar carregamento normal da Visão geral.
-- [ ] Percorrer todas as páginas principais.
-- [ ] Registrar eventual erro visual, falha de carregamento ou mensagem inadequada.
-- [ ] Verificar resolução compatível com o ambiente real de uso.
+- [x] Iniciar a aplicação com a base real existente em uma rodada final controlada.
+- [x] Confirmar carregamento normal da Visão geral.
+- [x] Percorrer todas as páginas principais.
+- [x] Registrar eventual erro visual, falha de carregamento ou mensagem inadequada.
+- [x] Verificar resolução compatível com o ambiente real de uso.
 
 #### Cadastros e manejo
 
-- [ ] Revisar meliponários, espécies, caixas e colônias em conjunto.
-- [ ] Verificar buscas, filtros, estados vazios e navegação contextual.
-- [ ] Revisar inspeções, alimentação, produção, eventos e manutenção numa passada final.
+- [x] Revisar meliponários, espécies, caixas e colônias em conjunto.
+- [x] Verificar buscas, filtros, estados vazios e navegação contextual.
+- [x] Revisar inspeções, alimentação, produção, eventos e manutenção numa passada final.
 
 #### Agenda, movimentações e transporte
 
-- [ ] Revisar Agenda e alertas com dados existentes após ACH-007.
-- [ ] Revisar histórico de movimentações.
-- [ ] Revisar ciclo de transporte quando houver dados adequados.
-- [ ] Verificar documentos e estados derivados.
+- [x] Revisar Agenda e alertas com dados existentes após ACH-007.
+- [x] Revisar histórico de movimentações.
+- [x] Revisar ciclo de transporte quando houver dados adequados.
+- [x] Verificar documentos e estados derivados.
 
 #### Arquivos gerenciados
 
 - [x] Fotos validadas manualmente.
 - [x] Backend automatizado cobre importação de PDF/TXT/CSV, colisão de nomes, arquivo físico ausente preservando metadados e remoção da cópia gerenciada sem apagar o original.
 - [x] UI endurecida na Rodada 3 contra resposta obsoleta e contra falso feedback de sucesso quando a mutação foi salva mas a lista falhou ao recarregar.
-- [ ] Spot-check de SO: abrir e revelar pelo menos um arquivo não-foto pelo shell desktop.
+- [x] Spot-check de SO: abrir e revelar pelo menos um arquivo não-foto pelo shell desktop.
 
 #### Relatórios e CSV
 
 - [x] Backend possui regressões de período, filtros, reversões, transportes, custos, Agenda e histórico efetivo/auditável.
 - [x] Rodada 3 adicionou teste que exporta um CSV físico em diretório temporário, lê o arquivo de volta e valida cabeçalho, dados, escaping e proteção contra fórmula.
 - [x] Abas de relatório receberam navegação por teclado com setas, Home/End e `tabIndex` roving, coberta por teste comportamental focal.
-- [ ] Spot-check de SO: usar o seletor nativo de destino e abrir o CSV resultante em aplicativo externo.
+- [x] Spot-check de SO: usar o seletor nativo de destino e abrir o CSV resultante em aplicativo externo.
 - [x] Impressão validada manualmente.
 
 #### Backup e recuperação
@@ -358,16 +369,6 @@ O PR #50 (`fix: integrate field-testing hardening ACH-006 through ACH-011`) foi 
 
 ## Próximo passo
 
-Revisar o PR #50 e seus gates antes de qualquer integração:
-
-1. revisar o diff cumulativo contra `4761b146...`;
-2. confirmar mergeabilidade sem conflito após o GitHub calcular o estado do PR;
-3. deixar o CI completo do PR e a auditoria de dependências terminarem verdes;
-4. somente após revisão humana, marcar o PR como pronto se fizer sentido;
-5. integrar preferencialmente por squash merge quando houver aprovação explícita;
-6. após o merge, conferir `main` e registrar o novo SHA neste plano.
-
-Os spot-checks de SO listados acima podem ser feitos pelo usuário antes ou depois da integração; não existe achado funcional aberto associado a eles neste momento.
 
 ## Handoff
 
