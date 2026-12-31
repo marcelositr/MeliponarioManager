@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   full-check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
 
     steps:
       - name: Checkout
@@ -36,7 +36,7 @@ jobs:
             libssl-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
-            webkit2gtk-driver \
+            webkitgtk-webdriver \
             xvfb
 
       - name: Setup Node.js
