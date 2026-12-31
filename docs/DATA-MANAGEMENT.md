@@ -47,7 +47,7 @@ O banco é criado por uma cópia consistente do SQLite. A árvore `media/` inclu
 - data de criação;
 - versão do aplicativo;
 - versão do schema;
-- nome do banco;
+- nome do banco e seu hash SHA-256 (`databaseSha256`);
 - raiz da mídia;
 - inventário dos arquivos com caminho relativo, tamanho em bytes e hash SHA-256.
 
@@ -61,18 +61,20 @@ Antes de preparar a restauração, a aplicação valida:
 
 1. se o SQLite pode ser aberto;
 2. `PRAGMA integrity_check`;
-3. presença de tabelas essenciais do domínio;
-4. versão registrada em `_sqlx_migrations`;
-5. faixa de schema reconhecida pela aplicação;
-6. quando existe manifest, formato e versão do manifest;
-7. correspondência entre schema declarado e banco;
-8. caminhos relativos e confinados à pasta `media/`;
-9. presença, tamanho e SHA-256 de cada asset declarado;
-10. equivalência entre o inventário declarado e a árvore física de mídia.
+3. `PRAGMA foreign_key_check` sem violações;
+4. conjunto completo de tabelas e colunas essenciais da versão declarada;
+5. histórico de `_sqlx_migrations` contíguo, sem migration falha nem buraco;
+6. faixa de schema reconhecida pela aplicação (banco mais novo que o aplicativo é recusado com mensagem própria);
+7. quando existe manifest, formato e versão do manifest;
+8. correspondência entre schema declarado e banco, incluindo o hash do banco;
+9. caminhos relativos e confinados à pasta `media/`, e identificadores do banco seguros para virar componente de caminho;
+10. presença, tamanho e SHA-256 de cada asset declarado;
+11. equivalência entre o inventário declarado e a árvore física de mídia;
+12. cruzamento banco×manifest: toda foto/anexo referenciado pelo banco precisa estar declarado, presente e íntegro.
 
 Links simbólicos não são aceitos na árvore copiada para backup/restauração.
 
-Backups legados podem ser aceitos quando o banco possui schema reconhecido e migrável. Eles são identificados como legados e não recebem a mesma garantia estrutural de um backup completo com manifest.
+Backups sem manifest são tratados como legados/incompletos: a restauração só é preparada após confirmação explícita do usuário na tela, ciente de que sem hashes não há garantia de integridade. Mesmo no legado, as referências do banco precisam existir na árvore de mídia quando ela acompanha o backup. Restauração só de banco não mistura a mídia atual com o banco restaurado: a mídia anterior fica no backup de segurança/rollback e a área de arquivos começa vazia.
 
 ## Aplicação segura da restauração
 
@@ -81,15 +83,15 @@ A restauração não troca o banco enquanto a aplicação ainda está usando sua
 Fluxo:
 
 1. o conjunto é validado;
-2. banco e mídia são copiados para uma área de preparação;
+2. banco e mídia são copiados para um diretório temporário, sincronizados e publicados por rename em `restore.pending/`, com `restore.journal.json` gravado por último como marcador de conclusão e registro das fases da troca;
 3. a aplicação informa que a restauração será aplicada na próxima abertura;
-4. no startup, o estado atual recebe uma cópia de segurança em `backups/pre-restore-<timestamp>/`;
-5. banco e mídia atuais são movidos para áreas de reversão;
-6. o conjunto staged é promovido;
-7. se uma etapa de troca falhar, o estado anterior é restaurado;
-8. somente após sucesso são removidas as áreas de reversão e os artefatos temporários.
+4. no startup, o conjunto staged é revalidado (hashes, schema e referências) antes de qualquer troca; se não conferir, ele é isolado em `restore.failed-<timestamp>/` e o estado atual é preservado;
+5. o estado atual recebe uma cópia de segurança consistente em `backups/pre-restore-<timestamp>-<id>/` (banco via `VACUUM INTO`, capturando o WAL, mais a mídia);
+6. banco atual e seus arquivos `-wal`/`-shm` são movidos juntos para a área de reversão — o WAL antigo nunca fica ao lado do banco restaurado — e o conjunto staged é promovido, fase a fase no journal;
+7. queda de energia em qualquer ponto é retomada na abertura seguinte a partir do journal, sem descartar a reversão;
+8. a área de reversão só é removida depois que o banco restaurado abre e migra com sucesso; se ele não abrir, o estado anterior é recuperado automaticamente.
 
-Arquivos `-wal` e `-shm` remanescentes são removidos após a troca concluída.
+O backup completo segue o mesmo desenho: monta em diretório temporário sob trava de mutação de mídia (importar/remover foto ou anexo espera), valida o resultado com as regras da restauração e só então renomeia para o destino, com o manifest gravado por último. Antes de aplicar migrations pendentes sobre um banco existente, a aplicação grava um snapshot `meliponario.pre-migration-v<versão>-<timestamp>.db` ao lado do banco. Uma segunda abertura do aplicativo apenas foca a janela existente (single-instance), nunca disputa o mesmo diretório de dados.
 
 ## Exportação portátil em JSON
 
