@@ -3,7 +3,7 @@ use crate::{
     alerts::{self, Alert},
     box_states::{self, BoxStateRecord, ChangeBoxState},
     divisions::{self, ColonyDivision, CreateDivision, GenealogyNode},
-    documents::{self, CreateMovementDocument, MovementDocument, MovementTraceability},
+    documents::{self, CreateMovementDocument, MovementDocument},
     domain::{
         Colony, ColonyBoxOccupancy, CoreSummary, CreateColony, CreateHiveBox, CreateMeliponary,
         CreateSpecies, HiveBox, Meliponary, PlaceColony, Species,
@@ -17,72 +17,73 @@ use crate::{
     movements::{self, ColonyMovement, CreateMovement},
     operational,
     production::{self, CreateProductionRecord, ProductionRecord},
-    repository, time, timeline, transport,
+    repository::{self, IpcError},
+    time, timeline, transport,
 };
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Manager, State};
 
-fn message(error: repository::AppError) -> String {
-    error.to_string()
+fn message(error: repository::AppError) -> IpcError {
+    IpcError::from(error)
 }
 
 #[tauri::command]
-pub async fn get_core_summary(pool: State<'_, SqlitePool>) -> Result<CoreSummary, String> {
+pub async fn get_core_summary(pool: State<'_, SqlitePool>) -> Result<CoreSummary, IpcError> {
     repository::core_summary(&pool).await.map_err(message)
 }
 
 #[tauri::command]
-pub async fn get_inspection_count(pool: State<'_, SqlitePool>) -> Result<i64, String> {
+pub async fn get_inspection_count(pool: State<'_, SqlitePool>) -> Result<i64, IpcError> {
     inspections::count(&pool).await.map_err(message)
 }
 
 #[tauri::command]
-pub async fn get_inspection_photo_count(pool: State<'_, SqlitePool>) -> Result<i64, String> {
+pub async fn get_inspection_photo_count(pool: State<'_, SqlitePool>) -> Result<i64, IpcError> {
     media::count(&pool).await.map_err(message)
 }
 
 #[tauri::command]
-pub async fn get_event_count(pool: State<'_, SqlitePool>) -> Result<i64, String> {
+pub async fn get_event_count(pool: State<'_, SqlitePool>) -> Result<i64, IpcError> {
     history::count(&pool).await.map_err(message)
 }
 
 #[tauri::command]
-pub async fn get_division_count(pool: State<'_, SqlitePool>) -> Result<i64, String> {
+pub async fn get_division_count(pool: State<'_, SqlitePool>) -> Result<i64, IpcError> {
     divisions::count(&pool).await.map_err(message)
 }
 
 #[tauri::command]
-pub async fn get_feeding_count(pool: State<'_, SqlitePool>) -> Result<i64, String> {
+pub async fn get_feeding_count(pool: State<'_, SqlitePool>) -> Result<i64, IpcError> {
     feeding::count(&pool).await.map_err(message)
 }
 
 #[tauri::command]
-pub async fn get_production_count(pool: State<'_, SqlitePool>) -> Result<i64, String> {
+pub async fn get_production_count(pool: State<'_, SqlitePool>) -> Result<i64, IpcError> {
     production::count(&pool).await.map_err(message)
 }
 
 #[tauri::command]
-pub async fn get_movement_count(pool: State<'_, SqlitePool>) -> Result<i64, String> {
+pub async fn get_movement_count(pool: State<'_, SqlitePool>) -> Result<i64, IpcError> {
     movements::count(&pool).await.map_err(message)
 }
 
 #[tauri::command]
-pub async fn get_movement_document_count(pool: State<'_, SqlitePool>) -> Result<i64, String> {
+pub async fn get_movement_document_count(pool: State<'_, SqlitePool>) -> Result<i64, IpcError> {
     documents::count(&pool).await.map_err(message)
 }
 
 #[tauri::command]
-pub async fn get_alert_count(pool: State<'_, SqlitePool>) -> Result<i64, String> {
+pub async fn get_alert_count(pool: State<'_, SqlitePool>) -> Result<i64, IpcError> {
     alerts::count(&pool).await.map_err(message)
 }
 
 #[tauri::command]
-pub async fn get_box_maintenance_count(pool: State<'_, SqlitePool>) -> Result<i64, String> {
+pub async fn get_box_maintenance_count(pool: State<'_, SqlitePool>) -> Result<i64, IpcError> {
     maintenance::count(&pool).await.map_err(message)
 }
 
 #[tauri::command]
-pub async fn get_lifecycle_count(pool: State<'_, SqlitePool>) -> Result<i64, String> {
+pub async fn get_lifecycle_count(pool: State<'_, SqlitePool>) -> Result<i64, IpcError> {
     lifecycle::count(&pool).await.map_err(message)
 }
 
@@ -91,7 +92,7 @@ pub async fn list_alerts(
     pool: State<'_, SqlitePool>,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<Alert>, String> {
+) -> Result<Vec<Alert>, IpcError> {
     alerts::list(&pool, repository::Page::from_options(limit, offset))
         .await
         .map_err(message)
@@ -101,7 +102,7 @@ pub async fn list_alerts(
 pub async fn create_meliponary(
     pool: State<'_, SqlitePool>,
     input: CreateMeliponary,
-) -> Result<Meliponary, String> {
+) -> Result<Meliponary, IpcError> {
     repository::create_meliponary(&pool, input)
         .await
         .map_err(message)
@@ -112,7 +113,7 @@ pub async fn list_meliponaries(
     pool: State<'_, SqlitePool>,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<Meliponary>, String> {
+) -> Result<Vec<Meliponary>, IpcError> {
     repository::list_meliponaries(&pool, repository::Page::from_options(limit, offset))
         .await
         .map_err(message)
@@ -122,7 +123,7 @@ pub async fn list_meliponaries(
 pub async fn create_species(
     pool: State<'_, SqlitePool>,
     input: CreateSpecies,
-) -> Result<Species, String> {
+) -> Result<Species, IpcError> {
     repository::create_species(&pool, input)
         .await
         .map_err(message)
@@ -133,7 +134,7 @@ pub async fn list_species(
     pool: State<'_, SqlitePool>,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<Species>, String> {
+) -> Result<Vec<Species>, IpcError> {
     repository::list_species(&pool, repository::Page::from_options(limit, offset))
         .await
         .map_err(message)
@@ -143,7 +144,7 @@ pub async fn list_species(
 pub async fn create_box(
     pool: State<'_, SqlitePool>,
     input: CreateHiveBox,
-) -> Result<HiveBox, String> {
+) -> Result<HiveBox, IpcError> {
     repository::create_box(&pool, input).await.map_err(message)
 }
 
@@ -152,7 +153,7 @@ pub async fn list_boxes(
     pool: State<'_, SqlitePool>,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<HiveBox>, String> {
+) -> Result<Vec<HiveBox>, IpcError> {
     repository::list_boxes(&pool, repository::Page::from_options(limit, offset))
         .await
         .map_err(message)
@@ -162,7 +163,7 @@ pub async fn list_boxes(
 pub async fn change_box_state(
     pool: State<'_, SqlitePool>,
     input: ChangeBoxState,
-) -> Result<BoxStateRecord, String> {
+) -> Result<BoxStateRecord, IpcError> {
     box_states::change(&pool, input).await.map_err(message)
 }
 
@@ -172,7 +173,7 @@ pub async fn list_box_state_history(
     box_id: String,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<BoxStateRecord>, String> {
+) -> Result<Vec<BoxStateRecord>, IpcError> {
     box_states::list_by_box(
         &pool,
         &box_id,
@@ -186,7 +187,7 @@ pub async fn list_box_state_history(
 pub async fn create_box_maintenance(
     pool: State<'_, SqlitePool>,
     mut input: CreateBoxMaintenance,
-) -> Result<BoxMaintenance, String> {
+) -> Result<BoxMaintenance, IpcError> {
     let box_id = input.box_id.clone();
     let maintained_at = time::normalize_or_now(&pool, &input.maintained_at, false)
         .await
@@ -225,7 +226,7 @@ pub async fn list_box_maintenance(
     box_id: String,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<BoxMaintenance>, String> {
+) -> Result<Vec<BoxMaintenance>, IpcError> {
     maintenance::list_by_box(
         &pool,
         &box_id,
@@ -239,7 +240,7 @@ pub async fn list_box_maintenance(
 pub async fn create_colony(
     pool: State<'_, SqlitePool>,
     mut input: CreateColony,
-) -> Result<Colony, String> {
+) -> Result<Colony, IpcError> {
     input.installed_at = time::normalize_optional(&input.installed_at, true).map_err(message)?;
     repository::create_colony(&pool, input)
         .await
@@ -251,7 +252,7 @@ pub async fn list_colonies(
     pool: State<'_, SqlitePool>,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<Colony>, String> {
+) -> Result<Vec<Colony>, IpcError> {
     repository::list_colonies(&pool, repository::Page::from_options(limit, offset))
         .await
         .map_err(message)
@@ -261,7 +262,7 @@ pub async fn list_colonies(
 pub async fn place_colony(
     pool: State<'_, SqlitePool>,
     mut input: PlaceColony,
-) -> Result<ColonyBoxOccupancy, String> {
+) -> Result<ColonyBoxOccupancy, IpcError> {
     let started_at = time::normalize_or_now(&pool, &input.started_at, false)
         .await
         .map_err(message)?;
@@ -277,7 +278,9 @@ pub async fn place_colony(
         .map_err(message)?;
     let box_status = box_status.ok_or_else(|| "Caixa não encontrada.".to_owned())?;
     if box_status != "active" {
-        return Err("Somente uma caixa ativa pode receber uma nova ocupação.".to_owned());
+        return Err("Somente uma caixa ativa pode receber uma nova ocupação."
+            .to_owned()
+            .into());
     }
 
     input.started_at = Some(started_at);
@@ -290,7 +293,7 @@ pub async fn place_colony(
 pub async fn change_colony_lifecycle(
     pool: State<'_, SqlitePool>,
     mut input: ChangeColonyLifecycle,
-) -> Result<ColonyLifecycleRecord, String> {
+) -> Result<ColonyLifecycleRecord, IpcError> {
     input.occurred_at = Some(
         time::normalize_or_now(&pool, &input.occurred_at, false)
             .await
@@ -305,7 +308,7 @@ pub async fn list_colony_lifecycle(
     colony_id: String,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<ColonyLifecycleRecord>, String> {
+) -> Result<Vec<ColonyLifecycleRecord>, IpcError> {
     lifecycle::list_by_colony(
         &pool,
         &colony_id,
@@ -319,7 +322,7 @@ pub async fn list_colony_lifecycle(
 pub async fn create_inspection(
     pool: State<'_, SqlitePool>,
     mut input: CreateInspection,
-) -> Result<Inspection, String> {
+) -> Result<Inspection, IpcError> {
     let colony_id = input.colony_id.clone();
     let inspected_at = time::normalize_or_now(&pool, &input.inspected_at, false)
         .await
@@ -361,7 +364,7 @@ pub async fn list_colony_inspections(
     colony_id: String,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<Inspection>, String> {
+) -> Result<Vec<Inspection>, IpcError> {
     inspections::list_by_colony(
         &pool,
         &colony_id,
@@ -376,7 +379,7 @@ pub async fn import_inspection_photo(
     app: AppHandle,
     pool: State<'_, SqlitePool>,
     mut input: ImportInspectionPhoto,
-) -> Result<InspectionPhoto, String> {
+) -> Result<InspectionPhoto, IpcError> {
     input.captured_at = time::normalize_optional(&input.captured_at, false).map_err(message)?;
     let data_dir = app
         .path()
@@ -393,7 +396,7 @@ pub async fn list_inspection_photos(
     inspection_id: String,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<InspectionPhoto>, String> {
+) -> Result<Vec<InspectionPhoto>, IpcError> {
     media::list_by_inspection(
         &pool,
         &inspection_id,
@@ -409,7 +412,7 @@ pub async fn list_colony_photos(
     colony_id: String,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<InspectionPhoto>, String> {
+) -> Result<Vec<InspectionPhoto>, IpcError> {
     media::list_by_colony(
         &pool,
         &colony_id,
@@ -424,7 +427,7 @@ pub async fn delete_inspection_photo(
     app: AppHandle,
     pool: State<'_, SqlitePool>,
     photo_id: String,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     let data_dir = app
         .path()
         .app_data_dir()
@@ -438,7 +441,7 @@ pub async fn delete_inspection_photo(
 pub async fn create_colony_event(
     pool: State<'_, SqlitePool>,
     mut input: CreateColonyEvent,
-) -> Result<ColonyEvent, String> {
+) -> Result<ColonyEvent, IpcError> {
     input.occurred_at = Some(
         time::normalize_or_now(&pool, &input.occurred_at, false)
             .await
@@ -453,7 +456,7 @@ pub async fn list_colony_events(
     colony_id: String,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<ColonyEvent>, String> {
+) -> Result<Vec<ColonyEvent>, IpcError> {
     history::list_events_by_colony(
         &pool,
         &colony_id,
@@ -467,7 +470,7 @@ pub async fn list_colony_events(
 pub async fn get_colony_timeline(
     pool: State<'_, SqlitePool>,
     colony_id: String,
-) -> Result<Vec<TimelineEntry>, String> {
+) -> Result<Vec<TimelineEntry>, IpcError> {
     timeline::by_colony(&pool, &colony_id)
         .await
         .map_err(message)
@@ -477,7 +480,7 @@ pub async fn get_colony_timeline(
 pub async fn create_colony_division(
     pool: State<'_, SqlitePool>,
     mut input: CreateDivision,
-) -> Result<ColonyDivision, String> {
+) -> Result<ColonyDivision, IpcError> {
     input.performed_at = Some(
         time::normalize_or_now(&pool, &input.performed_at, false)
             .await
@@ -492,7 +495,7 @@ pub async fn list_colony_divisions(
     colony_id: String,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<ColonyDivision>, String> {
+) -> Result<Vec<ColonyDivision>, IpcError> {
     divisions::list_by_colony(
         &pool,
         &colony_id,
@@ -506,7 +509,7 @@ pub async fn list_colony_divisions(
 pub async fn get_colony_genealogy(
     pool: State<'_, SqlitePool>,
     colony_id: String,
-) -> Result<Vec<GenealogyNode>, String> {
+) -> Result<Vec<GenealogyNode>, IpcError> {
     divisions::genealogy(&pool, &colony_id)
         .await
         .map_err(message)
@@ -516,7 +519,7 @@ pub async fn get_colony_genealogy(
 pub async fn create_feeding(
     pool: State<'_, SqlitePool>,
     mut input: CreateFeeding,
-) -> Result<Feeding, String> {
+) -> Result<Feeding, IpcError> {
     let colony_id = input.colony_id.clone();
     let fed_at = time::normalize_or_now(&pool, &input.fed_at, false)
         .await
@@ -556,7 +559,7 @@ pub async fn list_colony_feedings(
     colony_id: String,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<Feeding>, String> {
+) -> Result<Vec<Feeding>, IpcError> {
     feeding::list_by_colony(
         &pool,
         &colony_id,
@@ -570,7 +573,7 @@ pub async fn list_colony_feedings(
 pub async fn create_production_record(
     pool: State<'_, SqlitePool>,
     mut input: CreateProductionRecord,
-) -> Result<ProductionRecord, String> {
+) -> Result<ProductionRecord, IpcError> {
     let harvested_at = time::normalize_or_now(&pool, &input.harvested_at, false)
         .await
         .map_err(message)?;
@@ -587,7 +590,7 @@ pub async fn list_colony_production(
     colony_id: String,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<ProductionRecord>, String> {
+) -> Result<Vec<ProductionRecord>, IpcError> {
     production::list_by_colony(
         &pool,
         &colony_id,
@@ -601,7 +604,7 @@ pub async fn list_colony_production(
 pub async fn create_colony_movement(
     pool: State<'_, SqlitePool>,
     mut input: CreateMovement,
-) -> Result<ColonyMovement, String> {
+) -> Result<ColonyMovement, IpcError> {
     if input.movement_type.trim() == "transport"
         && transport::has_open_transport_for_colony(&pool, &input.colony_id, None)
             .await
@@ -609,7 +612,8 @@ pub async fn create_colony_movement(
     {
         return Err(
             "Esta colônia já possui um transporte temporário aberto. Registre o retorno ou anule o transporte atual antes de iniciar outro."
-                .to_owned(),
+                .to_owned()
+                .into(),
         );
     }
 
@@ -627,7 +631,7 @@ pub async fn list_colony_movements(
     colony_id: String,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<ColonyMovement>, String> {
+) -> Result<Vec<ColonyMovement>, IpcError> {
     movements::list_by_colony(
         &pool,
         &colony_id,
@@ -641,12 +645,14 @@ pub async fn list_colony_movements(
 pub async fn create_movement_document(
     pool: State<'_, SqlitePool>,
     mut input: CreateMovementDocument,
-) -> Result<MovementDocument, String> {
+) -> Result<MovementDocument, IpcError> {
     input.issued_at = time::normalize_optional(&input.issued_at, true).map_err(message)?;
     input.valid_until = time::normalize_optional(&input.valid_until, true).map_err(message)?;
     if let (Some(issued_at), Some(valid_until)) = (&input.issued_at, &input.valid_until) {
         if valid_until < issued_at {
-            return Err("A validade do documento não pode ser anterior à emissão.".to_owned());
+            return Err("A validade do documento não pode ser anterior à emissão."
+                .to_owned()
+                .into());
         }
     }
     documents::create(&pool, input).await.map_err(message)
@@ -658,7 +664,7 @@ pub async fn list_movement_documents(
     movement_id: String,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<MovementDocument>, String> {
+) -> Result<Vec<MovementDocument>, IpcError> {
     documents::list_by_movement(
         &pool,
         &movement_id,
@@ -666,30 +672,4 @@ pub async fn list_movement_documents(
     )
     .await
     .map_err(message)
-}
-
-#[tauri::command]
-pub async fn list_colony_documents(
-    pool: State<'_, SqlitePool>,
-    colony_id: String,
-    limit: Option<i64>,
-    offset: Option<i64>,
-) -> Result<Vec<MovementDocument>, String> {
-    documents::list_by_colony(
-        &pool,
-        &colony_id,
-        repository::Page::from_options(limit, offset),
-    )
-    .await
-    .map_err(message)
-}
-
-#[tauri::command]
-pub async fn get_movement_traceability(
-    pool: State<'_, SqlitePool>,
-    movement_id: String,
-) -> Result<MovementTraceability, String> {
-    documents::traceability(&pool, &movement_id)
-        .await
-        .map_err(message)
 }

@@ -155,9 +155,9 @@ A ausência física não é tratada como autorização implícita para apagar hi
 
 ## Relatório gerencial legado em Markdown
 
-O backend ainda contém a saída textual gerencial criada na série anterior para compatibilidade. A interface principal direciona consultas operacionais para a Central de Relatórios dedicada.
-
-Essa saída é derivada e não constitui fonte de verdade.
+A saída textual gerencial da série anterior foi removida (achado 39 da
+auditoria): não havia interface chamando o comando IPC. Consultas
+operacionais ficam na Central de Relatórios dedicada.
 
 ## O que não acontece
 

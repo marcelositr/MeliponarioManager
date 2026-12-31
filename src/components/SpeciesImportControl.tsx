@@ -1,5 +1,5 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { analyzeSpeciesCsv, type SpeciesImportPreview, type SpeciesImportResult } from "../lib/species-import";
 import { publicError } from "../lib/presentation";
 import { Dialog } from "./Dialog";
@@ -14,6 +14,8 @@ export function SpeciesImportControl({ busy, onImport }: Props) {
   const [sourcePath, setSourcePath] = useState("");
   const [preview, setPreview] = useState<SpeciesImportPreview | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const pickInFlight = useRef(false);
   const [error, setError] = useState("");
 
   function reset() {
@@ -24,30 +26,37 @@ export function SpeciesImportControl({ busy, onImport }: Props) {
   }
 
   function close() {
-    if (busy || analyzing) return;
+    if (busy || analyzing || picking) return;
     reset();
     setOpenDialog(false);
   }
 
   async function chooseCsv() {
-    const selected = await open({
-      multiple: false,
-      directory: false,
-      title: "Selecionar lista de espécies",
-      filters: [{ name: "Lista de espécies (CSV)", extensions: ["csv"] }],
-    });
-    if (typeof selected !== "string") return;
-
-    setSourcePath(selected);
-    setPreview(null);
+    if (busy || analyzing || pickInFlight.current) return;
+    pickInFlight.current = true;
+    setPicking(true);
     setError("");
-    setAnalyzing(true);
     try {
-      setPreview(await analyzeSpeciesCsv(selected));
+      const selected = await open({
+        multiple: false,
+        directory: false,
+        title: "Selecionar lista de espécies",
+        filters: [{ name: "Lista de espécies (CSV)", extensions: ["csv"] }],
+      });
+      if (typeof selected !== "string") return;
+      setSourcePath(selected);
+      setPreview(null);
+      setAnalyzing(true);
+      try {
+        setPreview(await analyzeSpeciesCsv(selected));
+      } finally {
+        setAnalyzing(false);
+      }
     } catch (cause) {
-      setError(publicError(cause, "Não foi possível analisar o arquivo CSV."));
+      setError(publicError(cause, "Não foi possível selecionar ou analisar o arquivo CSV."));
     } finally {
-      setAnalyzing(false);
+      pickInFlight.current = false;
+      setPicking(false);
     }
   }
 
@@ -59,7 +68,7 @@ export function SpeciesImportControl({ busy, onImport }: Props) {
     setOpenDialog(false);
   }
 
-  const canImport = Boolean(preview && preview.newRows > 0 && preview.invalidRows === 0 && !analyzing && !busy);
+  const canImport = Boolean(preview && preview.newRows > 0 && preview.invalidRows === 0 && !analyzing && !picking && !busy);
 
   return <>
     <button className="button-secondary" type="button" onClick={() => setOpenDialog(true)} disabled={busy}>Importar lista…</button>
@@ -79,8 +88,8 @@ export function SpeciesImportControl({ busy, onImport }: Props) {
         </div>
 
         <div className="workspace-actions">
-          <button className="button-secondary" type="button" onClick={() => void chooseCsv()} disabled={busy || analyzing}>
-            {analyzing ? "Analisando…" : preview ? "Escolher outro CSV…" : "Selecionar CSV…"}
+          <button className="button-secondary" type="button" onClick={() => void chooseCsv()} disabled={busy || analyzing || picking}>
+            {picking ? "Selecionando…" : analyzing ? "Analisando…" : preview ? "Escolher outro CSV…" : "Selecionar CSV…"}
           </button>
           {preview && <span className="toolbar-count">{preview.fileName}</span>}
         </div>
@@ -97,7 +106,7 @@ export function SpeciesImportControl({ busy, onImport }: Props) {
 
           <div className="table-wrap">
             <table className="data-table">
-              <thead><tr><th>Linha</th><th>Nome popular</th><th>Nome científico</th><th>Gênero</th><th>Situação</th></tr></thead>
+              <thead><tr><th scope="col">Linha</th><th scope="col">Nome popular</th><th scope="col">Nome científico</th><th scope="col">Gênero</th><th scope="col">Situação</th></tr></thead>
               <tbody>{preview.rows.map((row) => <tr key={row.rowNumber}>
                 <td>{row.rowNumber}</td>
                 <td><strong>{row.commonName || "Não informado"}</strong></td>
@@ -114,7 +123,7 @@ export function SpeciesImportControl({ busy, onImport }: Props) {
         </>}
 
         <div className="form-actions">
-          <button className="button-secondary" type="button" onClick={close} disabled={busy || analyzing}>Cancelar</button>
+          <button className="button-secondary" type="button" onClick={close} disabled={busy || analyzing || picking}>Cancelar</button>
           <button type="button" onClick={() => void confirmImport()} disabled={!canImport}>{busy ? "Importando…" : preview ? `Importar ${preview.newRows}` : "Importar"}</button>
         </div>
       </div>

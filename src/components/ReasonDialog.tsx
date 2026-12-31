@@ -27,7 +27,7 @@ export function ReasonDialog({ open, title, description, confirmLabel, busy = fa
   return <Dialog open={open} onClose={onClose} title={title} description={description} size="small">
     <form className="form-grid" onSubmit={submit}>
       {consequence && <div className={danger ? "consequence-note danger-note full" : "consequence-note full"}>{consequence}</div>}
-      <label className="field full"><span>Motivo</span><textarea autoFocus required rows={4} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Explique por que esta operação é necessária." /></label>
+      <label className="field full"><span>Motivo</span><textarea autoFocus required rows={4} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Explique por que esta operação é necessária." maxLength={1000} /></label>
       <div className="form-actions full">
         <button className="button-secondary" type="button" onClick={onClose} disabled={busy}>Cancelar</button>
         <button className={danger ? "button-danger" : undefined} type="submit" disabled={busy || !reason.trim()}>{busy ? "Processando..." : confirmLabel}</button>

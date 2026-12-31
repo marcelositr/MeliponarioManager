@@ -3,7 +3,7 @@ use super::*;
 pub async fn complete_transport(
     pool: State<'_, SqlitePool>,
     mut input: CompleteTransport,
-) -> Result<TransportReturn, String> {
+) -> Result<TransportReturn, IpcError> {
     input.returned_at = Some(
         time::normalize_or_now(&pool, &input.returned_at, false)
             .await
@@ -17,7 +17,7 @@ pub async fn list_transport_returns(
     colony_id: String,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<TransportReturn>, String> {
+) -> Result<Vec<TransportReturn>, IpcError> {
     list_by_colony(
         &pool,
         &colony_id,
@@ -30,7 +30,7 @@ pub async fn list_transport_returns(
 pub async fn reopen_transport(
     pool: State<'_, SqlitePool>,
     input: ReopenTransport,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     reopen(&pool, &input.movement_id, &input.reason)
         .await
         .map_err(message)

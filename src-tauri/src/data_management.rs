@@ -1,4 +1,4 @@
-use crate::{dashboard, repository};
+use crate::repository::IpcError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -376,24 +376,20 @@ use restore::{stage_restore_at, validate_restore_source, RestoreJournal};
 pub async fn create_full_backup(
     app: AppHandle,
     pool: State<'_, SqlitePool>,
-) -> Result<GeneratedArtifact, String> {
-    backup::create_full_backup(app, pool).await
+) -> Result<GeneratedArtifact, IpcError> {
+    backup::create_full_backup(app, pool)
+        .await
+        .map_err(IpcError::from)
 }
 
 #[tauri::command]
 pub async fn export_portable_json(
     app: AppHandle,
     pool: State<'_, SqlitePool>,
-) -> Result<GeneratedArtifact, String> {
-    exports::export_portable_json(app, pool).await
-}
-
-#[tauri::command]
-pub async fn generate_management_report(
-    app: AppHandle,
-    pool: State<'_, SqlitePool>,
-) -> Result<GeneratedArtifact, String> {
-    exports::generate_management_report(app, pool).await
+) -> Result<GeneratedArtifact, IpcError> {
+    exports::export_portable_json(app, pool)
+        .await
+        .map_err(IpcError::from)
 }
 
 #[tauri::command]
@@ -402,8 +398,10 @@ pub async fn stage_restore(
     backup_path: String,
     allow_legacy: bool,
     confirm: Option<bool>,
-) -> Result<RestoreStageResult, String> {
-    restore::stage_restore(app, backup_path, allow_legacy, confirm).await
+) -> Result<RestoreStageResult, IpcError> {
+    restore::stage_restore(app, backup_path, allow_legacy, confirm)
+        .await
+        .map_err(IpcError::from)
 }
 
 #[cfg(test)]

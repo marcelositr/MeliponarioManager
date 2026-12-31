@@ -1,4 +1,4 @@
-use crate::repository::AppError;
+use crate::repository::{AppError, IpcError};
 use serde::Serialize;
 use sqlx::{FromRow, SqlitePool};
 use tauri::State;
@@ -56,10 +56,10 @@ pub async fn list_record_admin_states(
     pool: State<'_, SqlitePool>,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<RecordAdminState>, String> {
+) -> Result<Vec<RecordAdminState>, IpcError> {
     // Mapa interno de estados: default maior que o das listas de tela.
     let page = crate::repository::Page::from_options(limit.or(Some(5_000)), offset);
-    list(&pool, page).await.map_err(|error| error.to_string())
+    list(&pool, page).await.map_err(IpcError::from)
 }
 
 #[cfg(test)]

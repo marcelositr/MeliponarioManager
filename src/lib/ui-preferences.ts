@@ -24,3 +24,24 @@ export function normalizeActiveMeliponary(value: string | null, availableIds: re
 export function readSidebarCollapsed(value: string | null): boolean {
   return value === "1";
 }
+
+type PreferenceStorage = Pick<Storage, "getItem" | "setItem">;
+
+// Storage may be unavailable or throw (blocked webview storage, quota, private
+// mode). Preferences are cosmetic, so failures fall back to defaults instead
+// of breaking the first render.
+export function readUiPreference(key: string, storage?: PreferenceStorage): string | null {
+  try {
+    return (storage ?? localStorage).getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+export function writeUiPreference(key: string, value: string, storage?: PreferenceStorage): void {
+  try {
+    (storage ?? localStorage).setItem(key, value);
+  } catch {
+    // Ignore: the preference simply will not persist.
+  }
+}

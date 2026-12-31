@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PageToolbar } from "../components/PageToolbar";
 import type { DashboardOverview } from "../dashboard-types";
 import { listAlerts } from "../lib/api";
@@ -23,24 +23,38 @@ export function DashboardPage({ stats, data, activeMeliponaryId, onNavigate }: D
   const [agenda, setAgenda] = useState<AgendaSummary>(emptyAgenda);
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const loadSequence = useRef(0);
 
-  useEffect(() => {
-    let cancelled = false;
-    setError("");
-    Promise.all([
+  // Partial load (audit finding 36): each section applies on its own, a
+  // failed section is cleared instead of showing stale numbers, and the
+  // banner names what failed with a retry.
+  const load = useCallback(async () => {
+    const sequence = ++loadSequence.current;
+    setLoading(true);
+    const [overviewResult, agendaResult, alertsResult] = await Promise.allSettled([
       loadDashboardOverview(),
       getAgendaSummary(activeMeliponaryId || undefined),
       listAlerts(),
-    ]).then(([nextOverview, nextAgenda, nextAlerts]) => {
-      if (cancelled) return;
-      setOverview(nextOverview);
-      setAgenda(nextAgenda);
-      setAlerts(nextAlerts);
-    }).catch(() => {
-      if (!cancelled) setError("Não foi possível carregar todos os indicadores operacionais.");
-    });
-    return () => { cancelled = true; };
-  }, [activeMeliponaryId, stats]);
+    ]);
+    if (sequence !== loadSequence.current) return;
+    const failed: string[] = [];
+    if (overviewResult.status === "fulfilled") setOverview(overviewResult.value);
+    else { setOverview(null); failed.push("indicadores consolidados"); }
+    if (agendaResult.status === "fulfilled") setAgenda(agendaResult.value);
+    else { setAgenda(emptyAgenda); failed.push("resumo da Agenda"); }
+    if (alertsResult.status === "fulfilled") setAlerts(alertsResult.value);
+    else { setAlerts([]); failed.push("alertas"); }
+    setError(failed.length > 0
+      ? `Não foi possível carregar: ${failed.join(", ")}. Os demais indicadores foram atualizados.`
+      : "");
+    setLoading(false);
+  }, [activeMeliponaryId]);
+
+  useEffect(() => {
+    void load();
+    return () => { loadSequence.current += 1; };
+  }, [load, stats]);
 
   const scopedColonies = useMemo(
     () => activeMeliponaryId ? data.colonies.filter((item) => item.meliponaryId === activeMeliponaryId) : data.colonies,
@@ -75,7 +89,7 @@ export function DashboardPage({ stats, data, activeMeliponaryId, onNavigate }: D
       <Stat label="Agenda atrasada" value={agenda.overdue} attention={agenda.overdue > 0} />
     </section>
 
-    {error && <div className="inline-notice" role="alert">{error}</div>}
+    {error && <div className="inline-notice" role="alert">{error} <button className="button-secondary" type="button" onClick={() => void load()} disabled={loading}>{loading ? "Tentando…" : "Tentar novamente"}</button></div>}
 
     <section className="panel">
       <div className="panel-heading"><h2>Agenda operacional</h2><p>Compromissos futuros e atrasados são separados dos fatos já realizados.</p></div>
@@ -100,19 +114,19 @@ export function DashboardPage({ stats, data, activeMeliponaryId, onNavigate }: D
 
     <section className="panel wide-list">
       <div className="panel-heading"><h2>Pendências atuais</h2><p>Alertas derivados levam diretamente à Agenda ou ao manejo recomendado.</p></div>
-      {scopedAlerts.length === 0 ? <div className="empty-list">Nenhuma pendência atual.</div> : <div className="table-wrap"><table className="data-table"><thead><tr><th>Contexto</th><th>Alerta</th><th>Quando</th><th>Severidade</th><th>Ação</th></tr></thead><tbody>{scopedAlerts.slice(0, 8).map((alert) => <tr key={alert.alertKey}><td><strong>{alert.colonyCode || alert.boxCode || "Meliponário"}</strong></td><td>{alert.title}</td><td>{alert.dueAt ? formatDateTimeBr(alert.dueAt) : alertTypeLabel(alert.alertType)}</td><td><span className={`badge severity-${alert.severity}`}>{severityLabel(alert.severity)}</span></td><td><button className="button-secondary" type="button" onClick={() => onNavigate(alert.taskId ? { view: "agenda", taskId: alert.taskId, colonyId: alert.colonyId, boxId: alert.boxId, meliponaryId: alert.meliponaryId } : recommendedIntent(alert))}>{alert.taskId ? "Abrir tarefa" : recommendedLabel(alert.recommendedAction)}</button></td></tr>)}</tbody></table></div>}
+      {scopedAlerts.length === 0 ? <div className="empty-list">Nenhuma pendência atual.</div> : <div className="table-wrap"><table className="data-table"><thead><tr><th scope="col">Contexto</th><th scope="col">Alerta</th><th scope="col">Quando</th><th scope="col">Severidade</th><th scope="col">Ação</th></tr></thead><tbody>{scopedAlerts.slice(0, 8).map((alert) => <tr key={alert.alertKey}><td><strong>{alert.colonyCode || alert.boxCode || "Meliponário"}</strong></td><td>{alert.title}</td><td>{alert.dueAt ? formatDateTimeBr(alert.dueAt) : alertTypeLabel(alert.alertType)}</td><td><span className={`badge severity-${alert.severity}`}>{severityLabel(alert.severity)}</span></td><td><button className="button-secondary" type="button" onClick={() => onNavigate(alert.taskId ? { view: "agenda", taskId: alert.taskId, colonyId: alert.colonyId, boxId: alert.boxId, meliponaryId: alert.meliponaryId } : recommendedIntent(alert))}>{alert.taskId ? "Abrir tarefa" : recommendedLabel(alert.recommendedAction)}</button></td></tr>)}</tbody></table></div>}
       <div className="form-actions"><button type="button" className="button-secondary" onClick={() => onNavigate("alerts")}>Abrir central de alertas</button></div>
     </section>
 
     {!activeMeliponaryId && overview && <div className="content-grid">
-      <section className="panel wide-list"><div className="panel-heading"><h2>Produção recente</h2><p>Últimas colheitas quantificadas no consolidado.</p></div>{overview.recentProduction.length === 0 ? <div className="empty-list">Nenhuma produção registrada.</div> : <div className="table-wrap"><table className="data-table"><thead><tr><th>Colônia</th><th>Produto</th><th>Quantidade</th><th>Data</th></tr></thead><tbody>{overview.recentProduction.map((item, index) => <tr key={`${item.colonyCode}-${item.harvestedAt}-${index}`}><td><strong>{item.colonyCode}</strong></td><td>{productLabel(item.productType)}</td><td>{item.quantity} {item.unit}</td><td>{formatDateTimeBr(item.harvestedAt)}</td></tr>)}</tbody></table></div>}</section>
-      <section className="panel wide-list"><div className="panel-heading"><h2>Movimentações recentes</h2><p>Últimos deslocamentos registrados no consolidado.</p></div>{overview.recentMovements.length === 0 ? <div className="empty-list">Nenhuma movimentação registrada.</div> : <div className="table-wrap"><table className="data-table"><thead><tr><th>Colônia</th><th>Tipo</th><th>Data</th><th>Destino</th></tr></thead><tbody>{overview.recentMovements.map((item, index) => <tr key={`${item.colonyCode}-${item.movedAt}-${index}`}><td><strong>{item.colonyCode}</strong></td><td>{movementLabel(item.movementType)}</td><td>{formatDateTimeBr(item.movedAt)}</td><td>{item.destination || "—"}</td></tr>)}</tbody></table></div>}</section>
+      <section className="panel wide-list"><div className="panel-heading"><h2>Produção recente</h2><p>Últimas colheitas quantificadas no consolidado.</p></div>{overview.recentProduction.length === 0 ? <div className="empty-list">Nenhuma produção registrada.</div> : <div className="table-wrap"><table className="data-table"><thead><tr><th scope="col">Colônia</th><th scope="col">Produto</th><th scope="col">Quantidade</th><th scope="col">Data</th></tr></thead><tbody>{overview.recentProduction.map((item, index) => <tr key={`${item.colonyCode}-${item.harvestedAt}-${index}`}><td><strong>{item.colonyCode}</strong></td><td>{productLabel(item.productType)}</td><td>{item.quantity} {item.unit}</td><td>{formatDateTimeBr(item.harvestedAt)}</td></tr>)}</tbody></table></div>}</section>
+      <section className="panel wide-list"><div className="panel-heading"><h2>Movimentações recentes</h2><p>Últimos deslocamentos registrados no consolidado.</p></div>{overview.recentMovements.length === 0 ? <div className="empty-list">Nenhuma movimentação registrada.</div> : <div className="table-wrap"><table className="data-table"><thead><tr><th scope="col">Colônia</th><th scope="col">Tipo</th><th scope="col">Data</th><th scope="col">Destino</th></tr></thead><tbody>{overview.recentMovements.map((item, index) => <tr key={`${item.colonyCode}-${item.movedAt}-${index}`}><td><strong>{item.colonyCode}</strong></td><td>{movementLabel(item.movementType)}</td><td>{formatDateTimeBr(item.movedAt)}</td><td>{item.destination || "—"}</td></tr>)}</tbody></table></div>}</section>
     </div>}
   </div>;
 }
 
 function Stat({ label, value, attention = false }: { label: string; value: number; attention?: boolean }) { return <article className={attention ? "stat-card attention" : "stat-card"}><span>{label}</span><strong>{value}</strong></article>; }
-function MetricTable({ items, label = (value: string) => value }: { items: Array<{ label: string; count: number }>; label?: (value: string) => string }) { return items.length === 0 ? <div className="empty-list">Sem dados para este indicador.</div> : <div className="table-wrap"><table className="data-table"><thead><tr><th>Categoria</th><th>Quantidade</th></tr></thead><tbody>{items.map((item) => <tr key={item.label}><td>{label(item.label)}</td><td><strong>{item.count}</strong></td></tr>)}</tbody></table></div>; }
+function MetricTable({ items, label = (value: string) => value }: { items: Array<{ label: string; count: number }>; label?: (value: string) => string }) { return items.length === 0 ? <div className="empty-list">Sem dados para este indicador.</div> : <div className="table-wrap"><table className="data-table"><thead><tr><th scope="col">Categoria</th><th scope="col">Quantidade</th></tr></thead><tbody>{items.map((item) => <tr key={item.label}><td>{label(item.label)}</td><td><strong>{item.count}</strong></td></tr>)}</tbody></table></div>; }
 function countBy(values: string[]) { const counts = new Map<string, number>(); for (const value of values) counts.set(value, (counts.get(value) || 0) + 1); return [...counts.entries()].map(([label, count]) => ({ label, count })); }
 function normalizeStatus(value: string) { return value === "weak" || value === "recovering" ? "active" : value; }
 function statusLabel(value: string) { const labels: Record<string, string> = { active: "Ativas", inactive: "Inativas", lost: "Perdidas", transferred: "Transferidas" }; return labels[value] || value; }

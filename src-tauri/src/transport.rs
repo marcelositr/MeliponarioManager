@@ -1,4 +1,8 @@
-use crate::{audit, repository::AppError, time};
+use crate::{
+    audit,
+    repository::{AppError, IpcError},
+    time,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{FromRow, SqlitePool};
@@ -54,8 +58,8 @@ fn optional(value: &Option<String>) -> Result<Option<String>, AppError> {
     Ok(value.map(ToOwned::to_owned))
 }
 
-fn message(error: AppError) -> String {
-    error.to_string()
+fn message(error: AppError) -> IpcError {
+    IpcError::from(error)
 }
 
 fn reopen_write_error(error: sqlx::Error) -> AppError {
@@ -97,7 +101,7 @@ pub use queries::list_by_colony;
 pub async fn complete_transport(
     pool: State<'_, SqlitePool>,
     input: CompleteTransport,
-) -> Result<TransportReturn, String> {
+) -> Result<TransportReturn, IpcError> {
     commands::complete_transport(pool, input).await
 }
 
@@ -107,7 +111,7 @@ pub async fn list_transport_returns(
     colony_id: String,
     limit: Option<i64>,
     offset: Option<i64>,
-) -> Result<Vec<TransportReturn>, String> {
+) -> Result<Vec<TransportReturn>, IpcError> {
     commands::list_transport_returns(pool, colony_id, limit, offset).await
 }
 
@@ -115,7 +119,7 @@ pub async fn list_transport_returns(
 pub async fn reopen_transport(
     pool: State<'_, SqlitePool>,
     input: ReopenTransport,
-) -> Result<(), String> {
+) -> Result<(), IpcError> {
     commands::reopen_transport(pool, input).await
 }
 

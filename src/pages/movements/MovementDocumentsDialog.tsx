@@ -52,13 +52,13 @@ export function MovementDocumentsDialog({
       <div className="content-grid">
         <form className="form-grid" onSubmit={onSubmit}>
           <label className="field"><span>Tipo</span><select value={documentForm.documentType} onChange={(event) => onFormChange({ ...documentForm, documentType: event.target.value })}><DocumentTypeOptions /></select></label>
-          <label className="field"><span>Número / referência</span><input required value={documentForm.referenceNumber} onChange={(event) => onFormChange({ ...documentForm, referenceNumber: event.target.value })} /></label>
-          <label className="field"><span>Sistema de origem</span><input value={documentForm.sourceSystem} onChange={(event) => onFormChange({ ...documentForm, sourceSystem: event.target.value })} /></label>
-          <label className="field"><span>Emissor</span><input value={documentForm.issuer} onChange={(event) => onFormChange({ ...documentForm, issuer: event.target.value })} /></label>
+          <label className="field"><span>Número / referência</span><input required value={documentForm.referenceNumber} onChange={(event) => onFormChange({ ...documentForm, referenceNumber: event.target.value })} maxLength={80} pattern=".*\S.*" title="Informe um valor sem usar só espaços." /></label>
+          <label className="field"><span>Sistema de origem</span><input value={documentForm.sourceSystem} onChange={(event) => onFormChange({ ...documentForm, sourceSystem: event.target.value })} maxLength={160} /></label>
+          <label className="field"><span>Emissor</span><input value={documentForm.issuer} onChange={(event) => onFormChange({ ...documentForm, issuer: event.target.value })} maxLength={160} /></label>
           <label className="field"><span>Emissão</span><input type="datetime-local" value={documentForm.issuedAt} onChange={(event) => onFormChange({ ...documentForm, issuedAt: event.target.value })} /></label>
-          <label className="field"><span>Validade</span><input type="datetime-local" value={documentForm.validUntil} onChange={(event) => onFormChange({ ...documentForm, validUntil: event.target.value })} /></label>
-          <label className="field full"><span>Caminho do arquivo opcional</span><input value={documentForm.filePath} onChange={(event) => onFormChange({ ...documentForm, filePath: event.target.value })} /></label>
-          <label className="field full"><span>Observações</span><textarea rows={2} value={documentForm.notes} onChange={(event) => onFormChange({ ...documentForm, notes: event.target.value })} /></label>
+          <label className="field"><span>Validade</span><input type="datetime-local" min={documentForm.issuedAt || undefined} value={documentForm.validUntil} onChange={(event) => onFormChange({ ...documentForm, validUntil: event.target.value })} /></label>
+          <label className="field full"><span>Caminho do arquivo opcional</span><input value={documentForm.filePath} onChange={(event) => onFormChange({ ...documentForm, filePath: event.target.value })} maxLength={500} /></label>
+          <label className="field full"><span>Observações</span><textarea rows={2} value={documentForm.notes} onChange={(event) => onFormChange({ ...documentForm, notes: event.target.value })} maxLength={2000} /></label>
           <div className="form-actions full"><button disabled={busy} type="submit">{busy ? "Salvando..." : "Vincular documento"}</button></div>
         </form>
         <div>{documents.length === 0 ? <div className="empty-list">Nenhum documento vinculado.</div> : <div className="record-list">{documents.map((doc) => {
@@ -66,7 +66,7 @@ export function MovementDocumentsDialog({
           return <article className={state?.voidedAt ? "record-card voided-row" : "record-card"} key={doc.id}>
             <div className="record-title-row"><div><strong>{documentLabel(doc.documentType)} · {doc.referenceNumber}</strong><span>{doc.sourceSystem || doc.issuer || "Sem emissor informado"}</span></div><RecordStateBadge state={state} /></div>
             {doc.notes && <p>{doc.notes}</p>}
-            <RecordActions busy={busy} onOpen={() => onDetailChange(doc)} onEdit={state?.voidedAt ? undefined : () => onBeginEdit(doc)} secondary={[{ label: "Invalidar", onClick: () => onVoidChange(doc), disabled: Boolean(state?.voidedAt), danger: true }]} />
+            <RecordActions contextLabel={`documento ${doc.referenceNumber}`} busy={busy} onOpen={() => onDetailChange(doc)} onEdit={state?.voidedAt ? undefined : () => onBeginEdit(doc)} secondary={[{ label: "Invalidar", onClick: () => onVoidChange(doc), disabled: Boolean(state?.voidedAt), danger: true }]} />
           </article>;
         })}</div>}</div>
       </div>
@@ -79,14 +79,14 @@ export function MovementDocumentsDialog({
     <Dialog open={Boolean(documentEdit)} onClose={() => !busy && onEditChange(null)} title="Editar documento" description="A versão anterior permanece na auditoria." size="large">
       {documentEdit && <form className="form-grid" onSubmit={onSubmitEdit}>
         <label className="field"><span>Tipo</span><select value={documentEdit.documentType} onChange={(event) => onEditChange({ ...documentEdit, documentType: event.target.value })}><DocumentTypeOptions /></select></label>
-        <label className="field"><span>Número / referência</span><input required value={documentEdit.referenceNumber} onChange={(event) => onEditChange({ ...documentEdit, referenceNumber: event.target.value })} /></label>
-        <label className="field"><span>Sistema de origem</span><input value={documentEdit.sourceSystem || ""} onChange={(event) => onEditChange({ ...documentEdit, sourceSystem: event.target.value })} /></label>
-        <label className="field"><span>Emissor</span><input value={documentEdit.issuer || ""} onChange={(event) => onEditChange({ ...documentEdit, issuer: event.target.value })} /></label>
+        <label className="field"><span>Número / referência</span><input required value={documentEdit.referenceNumber} onChange={(event) => onEditChange({ ...documentEdit, referenceNumber: event.target.value })} maxLength={80} pattern=".*\S.*" title="Informe um valor sem usar só espaços." /></label>
+        <label className="field"><span>Sistema de origem</span><input value={documentEdit.sourceSystem || ""} onChange={(event) => onEditChange({ ...documentEdit, sourceSystem: event.target.value })} maxLength={160} /></label>
+        <label className="field"><span>Emissor</span><input value={documentEdit.issuer || ""} onChange={(event) => onEditChange({ ...documentEdit, issuer: event.target.value })} maxLength={160} /></label>
         <label className="field"><span>Emissão</span><input type="datetime-local" value={documentEdit.issuedAt || ""} onChange={(event) => onEditChange({ ...documentEdit, issuedAt: event.target.value })} /></label>
-        <label className="field"><span>Validade</span><input type="datetime-local" value={documentEdit.validUntil || ""} onChange={(event) => onEditChange({ ...documentEdit, validUntil: event.target.value })} /></label>
-        <label className="field full"><span>Caminho do arquivo</span><input value={documentEdit.filePath || ""} onChange={(event) => onEditChange({ ...documentEdit, filePath: event.target.value })} /></label>
-        <label className="field full"><span>Observações</span><textarea rows={2} value={documentEdit.notes || ""} onChange={(event) => onEditChange({ ...documentEdit, notes: event.target.value })} /></label>
-        <label className="field full"><span>Motivo da edição</span><textarea required rows={3} value={documentEdit.reason} onChange={(event) => onEditChange({ ...documentEdit, reason: event.target.value })} /></label>
+        <label className="field"><span>Validade</span><input type="datetime-local" min={documentEdit.issuedAt || undefined} value={documentEdit.validUntil || ""} onChange={(event) => onEditChange({ ...documentEdit, validUntil: event.target.value })} /></label>
+        <label className="field full"><span>Caminho do arquivo</span><input value={documentEdit.filePath || ""} onChange={(event) => onEditChange({ ...documentEdit, filePath: event.target.value })} maxLength={500} /></label>
+        <label className="field full"><span>Observações</span><textarea rows={2} value={documentEdit.notes || ""} onChange={(event) => onEditChange({ ...documentEdit, notes: event.target.value })} maxLength={2000} /></label>
+        <label className="field full"><span>Motivo da edição</span><textarea required rows={3} value={documentEdit.reason} onChange={(event) => onEditChange({ ...documentEdit, reason: event.target.value })} maxLength={1000} /></label>
         <div className="form-actions full"><button className="button-secondary" type="button" onClick={() => onEditChange(null)} disabled={busy}>Cancelar</button><button type="submit" disabled={busy || !documentEdit.reason.trim() || !documentEdit.referenceNumber.trim()}>Salvar documento</button></div>
       </form>}
     </Dialog>

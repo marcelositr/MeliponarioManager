@@ -1,4 +1,4 @@
-use crate::identity;
+use crate::{identity, repository::IpcError};
 use csv::{ReaderBuilder, StringRecord, Trim};
 use serde::Serialize;
 use sqlx::{FromRow, SqlitePool};
@@ -68,7 +68,7 @@ enum RowStatus {
 pub async fn analyze_species_csv(
     pool: State<'_, SqlitePool>,
     source_path: String,
-) -> Result<SpeciesImportPreview, String> {
+) -> Result<SpeciesImportPreview, IpcError> {
     let path = validate_source_path(&source_path)?;
     let bytes = tokio::fs::read(&path)
         .await
@@ -82,7 +82,7 @@ pub async fn analyze_species_csv(
 pub async fn import_species_csv(
     pool: State<'_, SqlitePool>,
     source_path: String,
-) -> Result<SpeciesImportResult, String> {
+) -> Result<SpeciesImportResult, IpcError> {
     let path = validate_source_path(&source_path)?;
     let bytes = tokio::fs::read(&path)
         .await
@@ -104,7 +104,8 @@ pub async fn import_species_csv(
     if invalid_rows > 0 {
         return Err(format!(
             "O CSV possui {invalid_rows} linha(s) inválida(s). Corrija o arquivo antes de importar."
-        ));
+        )
+        .into());
     }
 
     let mut imported_rows = 0usize;

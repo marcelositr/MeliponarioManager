@@ -14,6 +14,7 @@ import {
   skipTask,
 } from "../lib/agenda-api";
 import type { AgendaSummary, ScheduledTask, TaskPriority, TaskType, TaskView } from "../lib/agenda-types";
+import { runMutationFlow } from "../lib/mutation-flow";
 import { publicError } from "../lib/presentation";
 import type { Colony, HiveBox, Meliponary } from "../types";
 import { AgendaCreateDialog } from "./agenda/AgendaCreateDialog";
@@ -57,6 +58,7 @@ export function AgendaPage({ meliponaries, colonies, boxes, activeMeliponaryId, 
   const [duplicateTarget, setDuplicateTarget] = useState<ScheduledTask | null>(null);
   const [duplicateDate, setDuplicateDate] = useState("");
   const requestSequence = useRef(0);
+  const mutationInFlight = useRef(false);
 
   const creationMeliponaries = useMemo(() => meliponaries.filter((item) => !item.archivedAt), [meliponaries]);
   const defaultMeliponaryId = activeMeliponaryId || creationMeliponaries[0]?.id || "";
@@ -84,7 +86,7 @@ export function AgendaPage({ meliponaries, colonies, boxes, activeMeliponaryId, 
     return () => window.clearTimeout(timer);
   }, [search]);
 
-  useEffect(() => { void reload(); }, [view, taskType, priority, colonyId, debouncedSearch, activeMeliponaryId]);
+  useEffect(() => { void reload().catch(() => undefined); }, [view, taskType, priority, colonyId, debouncedSearch, activeMeliponaryId]);
 
   useEffect(() => {
     if (!focusTaskId) return;
@@ -121,23 +123,35 @@ export function AgendaPage({ meliponaries, colonies, boxes, activeMeliponaryId, 
       setItems(nextItems);
       setSummary(nextSummary);
     } catch (cause) {
-      if (sequence === requestSequence.current) setError(publicError(cause, "Não foi possível carregar a Agenda."));
+      if (sequence === requestSequence.current) {
+        setError(publicError(cause, "Não foi possível carregar a Agenda."));
+        throw cause;
+      }
     } finally {
       if (sequence === requestSequence.current) setLoading(false);
     }
   }
 
   async function mutate(action: () => Promise<unknown>) {
+    if (mutationInFlight.current) return false;
+    mutationInFlight.current = true;
     setBusy(true);
     setError("");
     try {
-      await action();
-      await reload();
+      const result = await runMutationFlow(action, reload);
+      if (result.status === "mutation-failed") {
+        setError(publicError(result.error, "Não foi possível concluir a ação da Agenda."));
+        return false;
+      }
+      if (result.status === "refresh-failed") {
+        // The action was saved; closing the dialog (returning true) stops the
+        // user from resubmitting and duplicating the task.
+        setError("A ação foi salva, mas a lista não pôde ser atualizada. Não repita a ação; recarregue a Agenda antes de continuar.");
+        return true;
+      }
       return true;
-    } catch (cause) {
-      setError(publicError(cause, "Não foi possível concluir a ação da Agenda."));
-      return false;
     } finally {
+      mutationInFlight.current = false;
       setBusy(false);
     }
   }

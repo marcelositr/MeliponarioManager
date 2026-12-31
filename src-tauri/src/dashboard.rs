@@ -1,4 +1,7 @@
-use crate::{alerts, repository::AppError};
+use crate::{
+    alerts,
+    repository::{AppError, IpcError},
+};
 use serde::Serialize;
 use sqlx::{FromRow, SqlitePool};
 use tauri::State;
@@ -62,8 +65,8 @@ pub async fn overview(p: &SqlitePool) -> Result<DashboardOverview, AppError> {
 #[tauri::command]
 pub async fn get_dashboard_overview(
     pool: State<'_, SqlitePool>,
-) -> Result<DashboardOverview, String> {
-    overview(&pool).await.map_err(|e| e.to_string())
+) -> Result<DashboardOverview, IpcError> {
+    overview(&pool).await.map_err(IpcError::from)
 }
 #[cfg(test)]
 mod tests {

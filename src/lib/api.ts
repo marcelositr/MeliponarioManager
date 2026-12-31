@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   Alert, AuditRecord, BoxMaintenance, BoxStateRecord, ChangeBoxStateInput, ChangeColonyLifecycleInput,
-  Colony, ColonyDivision, ColonyEvent, ColonyLifecycleRecord, ColonyMovement, CoreData, CoreSummary,
+  Colony, ColonyBoxOccupancy, ColonyDivision, ColonyEvent, ColonyLifecycleRecord, ColonyMovement, CoreData, CoreSummary,
   CorrectDivisionInput, CorrectEventInput, CorrectFeedingInput, CorrectInspectionInput,
   CorrectMaintenanceInput, CorrectMovementDetailsInput, CorrectOccupancyInput, CorrectProductionInput,
   CreateBoxInput, CreateBoxMaintenanceInput, CreateColonyEventInput, CreateColonyInput,
@@ -13,26 +13,69 @@ import type {
   PageParams, TimelineEntry, UpdateMovementDocumentInput, VoidDivisionInput, VoidRecordInput,
 } from "../types";
 
+export type PartialLoad<T> = { value: Partial<T>; failures: unknown[] };
+
+// Loads every field independently: one failing counter or list must not
+// discard the fields that loaded fine (audit finding 17).
+async function loadPartial<T extends object>(
+  loaders: { [K in keyof T]: () => Promise<T[K]> },
+): Promise<PartialLoad<T>> {
+  const keys = Object.keys(loaders) as Array<keyof T>;
+  const results = await Promise.allSettled(keys.map((key) => loaders[key]()));
+  const value: Partial<T> = {};
+  const failures: unknown[] = [];
+  results.forEach((result, index) => {
+    if (result.status === "fulfilled") value[keys[index]] = result.value;
+    else failures.push(result.reason);
+  });
+  return { value, failures };
+}
+
+export function loadCoreDataPartial(page?: PageParams): Promise<PartialLoad<CoreData>> {
+  return loadPartial<CoreData>({
+    meliponaries: () => invoke<Meliponary[]>("list_meliponaries", { limit: page?.limit, offset: page?.offset }),
+    species: () => invoke<Species[]>("list_species", { limit: page?.limit, offset: page?.offset }),
+    colonies: () => invoke<Colony[]>("list_colonies", { limit: page?.limit, offset: page?.offset }),
+    boxes: () => invoke<HiveBox[]>("list_boxes", { limit: page?.limit, offset: page?.offset }),
+  });
+}
+
 export async function loadCoreData(page?: PageParams): Promise<CoreData> {
-  const [meliponaries, species, colonies, boxes] = await Promise.all([
-    invoke<Meliponary[]>("list_meliponaries", { limit: page?.limit, offset: page?.offset }),
-    invoke<Species[]>("list_species", { limit: page?.limit, offset: page?.offset }),
-    invoke<Colony[]>("list_colonies", { limit: page?.limit, offset: page?.offset }),
-    invoke<HiveBox[]>("list_boxes", { limit: page?.limit, offset: page?.offset }),
+  const { value, failures } = await loadCoreDataPartial(page);
+  if (failures.length > 0) throw failures[0];
+  return value as CoreData;
+}
+
+export async function loadDashboardStatsPartial(): Promise<PartialLoad<DashboardStats>> {
+  const [summary, counters] = await Promise.all([
+    invoke<CoreSummary>("get_core_summary").then(
+      (value) => ({ value, failures: [] as unknown[] }),
+      (error: unknown) => ({ value: undefined, failures: [error] }),
+    ),
+    loadPartial<Omit<DashboardStats, keyof CoreSummary>>({
+      inspections: () => invoke<number>("get_inspection_count"),
+      photos: () => invoke<number>("get_inspection_photo_count"),
+      events: () => invoke<number>("get_event_count"),
+      divisions: () => invoke<number>("get_division_count"),
+      feedings: () => invoke<number>("get_feeding_count"),
+      production: () => invoke<number>("get_production_count"),
+      movements: () => invoke<number>("get_movement_count"),
+      documents: () => invoke<number>("get_movement_document_count"),
+      maintenance: () => invoke<number>("get_box_maintenance_count"),
+      lifecycle: () => invoke<number>("get_lifecycle_count"),
+      alerts: () => invoke<number>("get_alert_count"),
+    }),
   ]);
-  return { meliponaries, species, colonies, boxes };
+  return {
+    value: { ...summary.value, ...counters.value },
+    failures: [...summary.failures, ...counters.failures],
+  };
 }
 
 export async function loadDashboardStats(): Promise<DashboardStats> {
-  const [summary, inspections, photos, events, divisions, feedings, production, movements, documents, maintenance, lifecycle, alerts] = await Promise.all([
-    invoke<CoreSummary>("get_core_summary"), invoke<number>("get_inspection_count"),
-    invoke<number>("get_inspection_photo_count"), invoke<number>("get_event_count"),
-    invoke<number>("get_division_count"), invoke<number>("get_feeding_count"),
-    invoke<number>("get_production_count"), invoke<number>("get_movement_count"),
-    invoke<number>("get_movement_document_count"), invoke<number>("get_box_maintenance_count"),
-    invoke<number>("get_lifecycle_count"), invoke<number>("get_alert_count"),
-  ]);
-  return { ...summary, inspections, photos, events, divisions, feedings, production, movements, documents, maintenance, lifecycle, alerts };
+  const { value, failures } = await loadDashboardStatsPartial();
+  if (failures.length > 0) throw failures[0];
+  return value as DashboardStats;
 }
 
 export const createMeliponary = (input: CreateMeliponaryInput) => invoke<Meliponary>("create_meliponary", { input });
@@ -41,7 +84,7 @@ export const createBox = (input: CreateBoxInput) => invoke<HiveBox>("create_box"
 export const changeBoxState = (input: ChangeBoxStateInput) => invoke<BoxStateRecord>("change_box_state", { input });
 export const listBoxStateHistory = (boxId: string, page?: PageParams) => invoke<BoxStateRecord[]>("list_box_state_history", { boxId, limit: page?.limit, offset: page?.offset });
 export const createColony = (input: CreateColonyInput) => invoke<Colony>("create_colony", { input });
-export const placeColony = (input: PlaceColonyInput) => invoke("place_colony", { input });
+export const placeColony = (input: PlaceColonyInput) => invoke<ColonyBoxOccupancy>("place_colony", { input });
 export const createInspection = (input: CreateInspectionInput) => invoke<Inspection>("create_inspection", { input });
 export const listColonyInspections = (colonyId: string, page?: PageParams) => invoke<Inspection[]>("list_colony_inspections", { colonyId, limit: page?.limit, offset: page?.offset });
 export const importInspectionPhoto = (input: ImportInspectionPhotoInput) => invoke<InspectionPhoto>("import_inspection_photo", { input });

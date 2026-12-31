@@ -6,7 +6,10 @@ mod production;
 #[cfg(test)]
 mod tests;
 
-use crate::{repository::AppError, time};
+use crate::{
+    repository::{AppError, IpcError},
+    time,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use tauri::State;
@@ -314,15 +317,15 @@ pub(crate) async fn resolve_filter(
     })
 }
 
-fn message(error: AppError) -> String {
-    error.to_string()
+fn message(error: AppError) -> IpcError {
+    IpcError::from(error)
 }
 
 #[tauri::command]
 pub async fn get_operational_report(
     pool: State<'_, SqlitePool>,
     filter: ReportFilter,
-) -> Result<OperationalReport, String> {
+) -> Result<OperationalReport, IpcError> {
     operational::operational_report(&pool, &filter)
         .await
         .map_err(message)
@@ -332,7 +335,7 @@ pub async fn get_operational_report(
 pub async fn get_production_report(
     pool: State<'_, SqlitePool>,
     input: ProductionReportInput,
-) -> Result<ProductionReport, String> {
+) -> Result<ProductionReport, IpcError> {
     production::production_report(&pool, &input)
         .await
         .map_err(message)
@@ -342,7 +345,7 @@ pub async fn get_production_report(
 pub async fn get_cost_report(
     pool: State<'_, SqlitePool>,
     filter: ReportFilter,
-) -> Result<CostReport, String> {
+) -> Result<CostReport, IpcError> {
     operational::cost_report(&pool, &filter)
         .await
         .map_err(message)
@@ -352,7 +355,7 @@ pub async fn get_cost_report(
 pub async fn get_agenda_report(
     pool: State<'_, SqlitePool>,
     filter: ReportFilter,
-) -> Result<AgendaReport, String> {
+) -> Result<AgendaReport, IpcError> {
     operational::agenda_report(&pool, &filter)
         .await
         .map_err(message)
@@ -362,7 +365,7 @@ pub async fn get_agenda_report(
 pub async fn get_colony_report(
     pool: State<'_, SqlitePool>,
     input: ColonyReportInput,
-) -> Result<ColonyReport, String> {
+) -> Result<ColonyReport, IpcError> {
     colony::colony_report(&pool, &input).await.map_err(message)
 }
 
@@ -370,7 +373,7 @@ pub async fn get_colony_report(
 pub async fn get_meliponary_report(
     pool: State<'_, SqlitePool>,
     filter: ReportFilter,
-) -> Result<MeliponaryReport, String> {
+) -> Result<MeliponaryReport, IpcError> {
     operational::meliponary_report(&pool, &filter)
         .await
         .map_err(message)
@@ -380,6 +383,6 @@ pub async fn get_meliponary_report(
 pub async fn export_report_csv(
     pool: State<'_, SqlitePool>,
     input: CsvExportInput,
-) -> Result<CsvExportResult, String> {
+) -> Result<CsvExportResult, IpcError> {
     csv::export(&pool, input).await.map_err(message)
 }

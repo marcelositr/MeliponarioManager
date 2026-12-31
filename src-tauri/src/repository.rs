@@ -6,6 +6,7 @@ use crate::{
     },
     time,
 };
+use serde::Serialize;
 use serde_json::json;
 use sqlx::SqlitePool;
 use thiserror::Error;
@@ -19,6 +20,70 @@ pub enum AppError {
     NotFound(String),
     #[error("Não foi possível acessar os dados locais.")]
     Database(#[from] sqlx::Error),
+}
+
+/// Finding 35: structured IPC error. The backend emits a stable `code`
+/// plus a public Portuguese `message`; the frontend translates by code
+/// and never displays a raw error string, so internal paths or driver
+/// details cannot leak through a message heuristic. Domain messages
+/// (validation / not-found / operation) keep their existing wording;
+/// database failures always collapse to the fixed public message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IpcError {
+    pub code: String,
+    pub message: String,
+}
+
+impl IpcError {
+    pub fn operation(message: String) -> Self {
+        Self {
+            code: "operation".to_owned(),
+            message,
+        }
+    }
+}
+
+impl From<AppError> for IpcError {
+    fn from(error: AppError) -> Self {
+        match error {
+            AppError::Validation(message) => Self {
+                code: "validation".to_owned(),
+                message,
+            },
+            AppError::NotFound(message) => Self {
+                code: "not_found".to_owned(),
+                message,
+            },
+            AppError::Database(_) => Self {
+                code: "database".to_owned(),
+                message: "Não foi possível acessar os dados locais.".to_owned(),
+            },
+        }
+    }
+}
+
+/// Plain-string errors crossing the IPC boundary are already-masked
+/// public operation messages (file/backup/import flows); they gain the
+/// stable `operation` code instead of reaching the UI as raw text.
+impl From<String> for IpcError {
+    fn from(message: String) -> Self {
+        // Legacy-restore confirmation used to travel as a marker prefix
+        // inside the message; it is now a stable code with the public
+        // Portuguese message kept intact for display.
+        if let Some(rest) = message.strip_prefix("LEGACY_CONFIRMATION_REQUIRED: ") {
+            return Self {
+                code: "legacy_confirmation_required".to_owned(),
+                message: rest.to_owned(),
+            };
+        }
+        Self::operation(message)
+    }
+}
+
+impl From<&str> for IpcError {
+    fn from(message: &str) -> Self {
+        Self::operation(message.to_owned())
+    }
 }
 
 /// Achado 28: teto de tamanho para texto de entrada. Campo curto

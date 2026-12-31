@@ -19,7 +19,6 @@ import type {
 } from "./agenda-types";
 
 export const listTasks = (query: TaskQuery) => invoke<ScheduledTask[]>("list_tasks", { query });
-export const getTask = (taskId: string) => invoke<ScheduledTask>("get_task", { taskId });
 export const getAgendaSummary = (meliponaryId?: string) => invoke<AgendaSummary>("get_agenda_summary", { meliponaryId });
 export const createTask = (input: CreateTaskInput) => invoke<ScheduledTask>("create_task", { input });
 export const rescheduleTask = (input: RescheduleTaskInput) => invoke<ScheduledTask>("reschedule_task", { input });

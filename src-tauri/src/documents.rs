@@ -48,33 +48,6 @@ pub struct CreateMovementDocument {
     pub notes: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, FromRow)]
-#[serde(rename_all = "camelCase")]
-pub struct TraceableMovement {
-    pub id: String,
-    pub colony_id: String,
-    pub colony_code: String,
-    pub movement_type: String,
-    pub moved_at: String,
-    pub from_meliponary_id: String,
-    pub from_meliponary_name: String,
-    pub to_meliponary_id: Option<String>,
-    pub to_meliponary_name: Option<String>,
-    pub from_box_id: Option<String>,
-    pub from_box_code: Option<String>,
-    pub to_box_id: Option<String>,
-    pub to_box_code: Option<String>,
-    pub destination: Option<String>,
-    pub notes: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MovementTraceability {
-    pub movement: TraceableMovement,
-    pub documents: Vec<MovementDocument>,
-}
-
 fn required(value: &str, field: &str) -> Result<String, AppError> {
     let value = value.trim();
     if value.is_empty() {
@@ -104,15 +77,6 @@ fn document_type(value: &str) -> Result<String, AppError> {
             "Tipo de documento inválido.".to_owned(),
         ))
     }
-}
-
-async fn colony_exists(pool: &SqlitePool, colony_id: &str) -> Result<bool, AppError> {
-    Ok(
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM colonies WHERE id = ?)")
-            .bind(colony_id)
-            .fetch_one(pool)
-            .await?,
-    )
 }
 
 async fn get(pool: &SqlitePool, id: &str) -> Result<MovementDocument, AppError> {
@@ -280,90 +244,6 @@ pub async fn list_by_movement(
     .await?)
 }
 
-pub async fn list_by_colony(
-    pool: &SqlitePool,
-    colony_id: &str,
-    page: crate::repository::Page,
-) -> Result<Vec<MovementDocument>, AppError> {
-    let colony_id = required(colony_id, "Colônia")?;
-    if !colony_exists(pool, &colony_id).await? {
-        return Err(AppError::NotFound("Colônia não encontrada.".to_owned()));
-    }
-
-    Ok(sqlx::query_as::<_, MovementDocument>(
-        "SELECT
-            d.id,
-            d.movement_id,
-            m.colony_id,
-            c.code AS colony_code,
-            m.movement_type,
-            m.moved_at,
-            d.document_type,
-            d.reference_number,
-            d.source_system,
-            d.issuer,
-            d.issued_at,
-            d.valid_until,
-            d.file_path,
-            d.notes,
-            d.created_at
-         FROM movement_documents d
-         JOIN colony_movements m ON m.id = d.movement_id
-         JOIN colonies c ON c.id = m.colony_id
-         WHERE m.colony_id = ?
-         ORDER BY m.moved_at DESC, COALESCE(d.issued_at, d.created_at) DESC, d.id DESC LIMIT ? OFFSET ?",
-    )
-    .bind(colony_id)
-    .bind(page.limit)
-    .bind(page.offset)
-    .fetch_all(pool)
-    .await?)
-}
-
-pub async fn traceability(
-    pool: &SqlitePool,
-    movement_id: &str,
-) -> Result<MovementTraceability, AppError> {
-    let movement_id = required(movement_id, "Movimentação")?;
-
-    let movement = sqlx::query_as::<_, TraceableMovement>(
-        "SELECT
-            m.id,
-            m.colony_id,
-            c.code AS colony_code,
-            m.movement_type,
-            m.moved_at,
-            m.from_meliponary_id,
-            fm.name AS from_meliponary_name,
-            m.to_meliponary_id,
-            tm.name AS to_meliponary_name,
-            m.from_box_id,
-            fb.code AS from_box_code,
-            m.to_box_id,
-            tb.code AS to_box_code,
-            m.destination,
-            m.notes
-         FROM colony_movements m
-         JOIN colonies c ON c.id = m.colony_id
-         JOIN meliponaries fm ON fm.id = m.from_meliponary_id
-         LEFT JOIN meliponaries tm ON tm.id = m.to_meliponary_id
-         LEFT JOIN boxes fb ON fb.id = m.from_box_id
-         LEFT JOIN boxes tb ON tb.id = m.to_box_id
-         WHERE m.id = ?",
-    )
-    .bind(&movement_id)
-    .fetch_optional(pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Movimentação não encontrada.".to_owned()))?;
-
-    let documents =
-        list_by_movement(pool, &movement_id, crate::repository::Page::default()).await?;
-    Ok(MovementTraceability {
-        movement,
-        documents,
-    })
-}
-
 pub async fn count(pool: &SqlitePool) -> Result<i64, AppError> {
     Ok(
         sqlx::query_scalar("SELECT COUNT(*) FROM movement_documents")
@@ -506,9 +386,15 @@ mod tests {
         assert_eq!(document.document_type, "gta");
         assert_eq!(document.source_system.as_deref(), Some("GEDAVE"));
 
-        let bundle = traceability(&pool, &document.movement_id).await.unwrap();
-        assert_eq!(bundle.documents.len(), 1);
-        assert_eq!(bundle.movement.colony_id, document.colony_id);
+        let listed = list_by_movement(
+            &pool,
+            &document.movement_id,
+            crate::repository::Page::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].colony_id, document.colony_id);
     }
 
     #[tokio::test]
