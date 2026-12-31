@@ -168,6 +168,12 @@ jobs:
       - name: Build frontend
         run: npm run build
 
+      - name: Generate desktop icons
+        run: npm run icons
+
+      - name: Validate bundle icon configuration
+        run: npm run bundle:check
+
       - name: Read Rust toolchain from rust-toolchain.toml
         id: rust_toolchain
         shell: bash
