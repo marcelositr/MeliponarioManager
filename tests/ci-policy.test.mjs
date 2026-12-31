@@ -74,7 +74,7 @@ test("branch and PR CI retain full validation while main adds desktop validation
 
   assert.match(mainCi, /npm run docs:check/);
   assert.match(mainCi, /tauri -- build --no-bundle/);
-  assert.match(mainCi, /webkit2gtk-driver/);
+  assert.match(mainCi, /webkitgtk-webdriver/);
   assert.match(mainCi, /cargo install tauri-driver --version 2\.0\.6 --locked/);
   assert.match(mainCi, /Exercise desktop WebView with WebDriver/);
   assert.match(mainCi, /xvfb-run -a python3 scripts\/desktop-webdriver-smoke\.py src-tauri\/target\/release\/meliponariomanager/);
