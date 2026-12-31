@@ -6,6 +6,16 @@ O formato segue os princípios do [Keep a Changelog](https://keepachangelog.com/
 
 ## [Unreleased]
 
+### Changed
+
+- Dependências atualizadas em rodada completa: Tauri 2.13.1 com `@tauri-apps/api` 2.13.0, `@tauri-apps/cli` 2.13.1 e plugin-dialog 2.9.0 nos dois lados (JS e Rust), Vite 8.4.6, TypeScript 7.1.2, React 19.3.1, sqlx 0.9.1 e tokio 1.54.2, além das actions do CI.
+- Dependabot passa a rodar mensalmente, com grupos apenas de minor/patch, limite de 2 PRs abertos por ecossistema e updates major individuais.
+- Estabilidade do smoke WebDriver desktop na `main` reforçada.
+
+### Security
+
+- `cookie` 0.18.3 e `vite` corrigidos, e transitivas com advisory RustSec atualizadas (`ctutils`, `libsqlite3-sys`, `rustix`, `url`, `zbus`/`zvariant`, `serde_json`, `tokio`); audits npm e RustSec verdes.
+
 ### Fixed
 
 - Restauração crash-safe: conjunto staged publicado por rename com journal de fases retomável, revalidação antes da troca, isolamento de conjunto adulterado e rollback mantido até o banco restaurado abrir e migrar (com recuperação automática do estado anterior se ele não abrir).

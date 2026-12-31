@@ -2,13 +2,17 @@
 
 Este arquivo é o ponto de continuidade do trabalho prático no MeliponarioManager. Ele deve permitir retomar o projeto sem depender do histórico do chat e registrar decisões, validações, riscos resolvidos e trabalho ainda pendente.
 
-## Branch de trabalho
+## Estado em 2026-12-31
+
+Este plano é registro histórico do bloco ACH-001..ACH-011, concluído e integrado: PR #50 mergeado, v0.8.1 publicada em 2026-09-01 e, depois dela, smoke WebDriver estabilizado (#52), dependências de frontend atualizadas (#61), Fase 1 da auditoria profunda de 2026-12-31 (backup/restauração crash-safe e single-instance, #74) e Fase 2 (fila de dependências limpa, #68/#71/#75/#72/#73, Dependabot mensal agrupado). Não há branch de trabalho ativa deste bloco; trabalho novo começa de `main` e registra o próprio plano. Os spot-checks manuais abaixo seguem úteis como conferência humana, sem bloquear integração.
+
+## Branch de trabalho (histórico)
 
 `work/field-testing-ach-006`
 
 Base histórica inicial: `main` após o merge do PR #46 (`7640c69`).
 
-Base atual deste bloco: `main` após o squash merge do PR #49 (`4761b14644bcbccd56a7a7e00f65f1c197178624`).
+Base daquele bloco: `main` após o squash merge do PR #49 (`4761b14644bcbccd56a7a7e00f65f1c197178624`).
 
 A partir do ACH-006, os achados foram agrupados em rodadas compactas na mesma branch para reduzir ciclos administrativos sem reduzir revisão, regressões ou gates técnicos.
 
@@ -43,7 +47,7 @@ A partir do ACH-006, os achados foram agrupados em rodadas compactas na mesma br
 - [x] Rodada 2 compacta, ACH-009..ACH-011, concluída e validada pelo CI #589 (`33529103020`) no SHA `6c0404b`.
 - [x] Rodada 3 de hardening concluída e validada pelo CI #598 (`33530871272`) no SHA `cca6df1`.
 - [x] PR #50 aberto como draft para integrar ACH-006..ACH-011 + hardening final na `main`.
-- [ ] Revisar o diff e os checks do PR #50 antes de qualquer merge.
+- [x] PR #50 revisado e mergeado; v0.8.1 publicada.
 
 ## Política de CI
 
@@ -78,8 +82,8 @@ O padrão dos defeitos encontrados foi de regras que evoluíram em momentos dife
 7. **Rodada 1: ACH-006..ACH-008.** Concluída em 2026-09-01, CI #586 verde.
 8. **Rodada 2: ACH-009..ACH-011.** Concluída em 2026-09-01, CI #589 verde.
 9. **Rodada 3: hardening e validação final automatizável.** Concluída em 2026-09-01, CI #598 verde.
-10. **PR #50:** aberto em draft para revisão cumulativa contra `main`.
-11. **Próximo:** revisar o diff e aguardar os gates do próprio PR antes de decidir o squash merge.
+10. **PR #50:** revisado e mergeado; v0.8.1 publicada em 2026-09-01.
+11. **Depois:** #52, #61 e as Fases 1–2 da auditoria de 2026-12-31 (ver Estado no topo).
 
 ## Fase 1 — Validação manual orientada por uso real
 
